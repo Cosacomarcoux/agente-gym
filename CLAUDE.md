@@ -68,6 +68,13 @@ dueño). Es hoy el **operador principal** del gimnasio.
   (búsqueda por teléfono incluida). No crear cliente nuevo si el teléfono ya existe.
 - **Autorización de 3er turno**: guarda TODOS los turnos pedidos y los asigna al
   confirmar (antes cargaba solo uno).
+- **Cambios de turno todo o nada** (`turnos.js`, tests en `test/turnos.test.js`):
+  primero se asignan los nuevos; si alguno falla se deshacen los que entraron y el
+  turno viejo NO se toca. Solo si entraron todos se quita el viejo. Lo usan
+  `gestionar_turnos_cliente`, `registrar_cliente_y_asignar_turno` y la autorización
+  del 3er turno. Antes se quitaba primero y la jugadora podía quedar sin turno.
+- **Estados que esperan a Cosaco** (`tercerTurnoPendiente`, `seleccionPagoPendiente`,
+  `cobrosPendientesDatos`) son `MapaPersistente`: sobreviven un reinicio del bot.
 - **`notificar_cosaco`**: obligatoria antes de decirle al cliente "el equipo se
   contacta". Regla de oro en el SYSTEM_PROMPT.
 - **Mensajes de Cosaco a un cliente** (`enviar_mensaje_cliente` tipo `general`):
