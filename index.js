@@ -6,6 +6,7 @@ const { Pool } = require('pg');
 const cron = require('node-cron');
 const crypto = require('crypto');
 const guards = require('./guards');
+const turnosLib = require('./turnos');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -72,7 +73,10 @@ async function restaurarEstados() {
   try {
     const { rows } = await pool.query(
       `SELECT telefono, tipo, datos FROM estado_cliente WHERE actualizado > NOW() - INTERVAL '24 hours'`);
-    const mapas = { nombre: pagosEsperandoNombre, comprobante: comprobantePendiente, monto: montoPendiente };
+    const mapas = { nombre: pagosEsperandoNombre, comprobante: comprobantePendiente, monto: montoPendiente,
+      // FIX: estos 3 vivían solo en memoria. Si el bot se reiniciaba mientras
+      // Cosaco tenía que contestar, su "SÍ" caía en otro flujo (ej: un pago).
+      cobro_datos: cobrosPendientesDatos, tercer_turno: tercerTurnoPendiente, seleccion_pago: seleccionPagoPendiente };
     let n = 0;
     for (const r of rows) {
       const mp = mapas[r.tipo];
@@ -85,8 +89,8 @@ async function restaurarEstados() {
 
 const pagosEsperandoNombre = new MapaPersistente('nombre'); // telefono → { monto, metodo }
 const comprobantePendiente = new MapaPersistente('comprobante'); // telefono → true (mandó comprobante)
-const cobrosPendientesDatos = new Map(); // telefonoCosaco → { nombreCliente, metodo, clienteId, clienteNombre }
-const tercerTurnoPendiente = new Map(); // telefonoCosaco → { clienteId, clienteNombre, turnoIds, clienteFrom }
+const cobrosPendientesDatos = new MapaPersistente('cobro_datos'); // telefonoCosaco → { nombreCliente, metodo, clienteId, clienteNombre }
+const tercerTurnoPendiente = new MapaPersistente('tercer_turno'); // telefonoCosaco → { clienteId, clienteNombre, turnoIds, clienteFrom }
 const montoPendiente = new MapaPersistente('monto'); // remitente → { clienteId, clienteNombre, metodo } esperando el monto
 const promesaAvisada = new Map();       // remitente → timestamp del último aviso de "paga después" (throttle 1h)
 const ausenciaAvisada = new Map();      // remitente → timestamp del último aviso de "deja de venir" (throttle 6h)
@@ -97,7 +101,7 @@ const menuEstado = new Map();            // remitenteCliente → { paso, data } 
 
 // Dirección del local para "Información del gimnasio" (configurable por env).
 const DIRECCION_GIMNASIO = process.env.DIRECCION_GIMNASIO || 'Moreno (N) 55, entre Andes y Rivadavia';
-const seleccionPagoPendiente = new Map(); // telefonoCosaco → { candidatos:[{id,nombre,...}], monto, metodo } esperando que elija número de ficha
+const seleccionPagoPendiente = new MapaPersistente('seleccion_pago'); // telefonoCosaco → { candidatos:[{id,nombre,...}], monto, metodo } esperando que elija número de ficha
 
 // Link del grupo de WhatsApp que se envía al registrar/reactivar un cliente.
 const GRUPO_WHATSAPP = process.env.GRUPO_WHATSAPP_LINK || 'https://chat.whatsapp.com/GHHchA75hHn7BSbLJl0upd';
@@ -843,14 +847,13 @@ async function ejecutarTool(nombre, input, remitente) {
 
     if (nombre === 'registrar_cliente_y_asignar_turno') {
       const nombreCompleto = guards.capitalizarNombre(`${input.nombre || ''} ${input.apellido || ''}`);
+      // Todo o nada: si un turno no entra (lleno/bloqueado), se deshacen los que
+      // sí entraron, así no quedan asignaciones que nadie le confirmó.
       const asignarTurnos = async (cliente_id, turno_ids) => {
-        const asignados = [], errores = [];
-        for (const id of turno_ids) {
-          const r = await fetch(`${GYM_API}/turnos/${id}/asignar/${cliente_id}`, { method: 'POST', headers });
-          if (r.ok) asignados.push(id);
-          else errores.push(`turno ${id}: ${await r.text()}`);
-        }
-        return { asignados, errores };
+        const api = turnosLib.clienteApiTurnos(fetch, GYM_API, headers, cliente_id);
+        const res = await turnosLib.aplicarCambioTurnos(api, { agregarIds: turno_ids || [] });
+        if (res.ok) return { asignados: [...res.agregados, ...res.yaTenia], errores: [] };
+        return { asignados: [], errores: res.fallidos.map(f => `turno ${f.turno_id}: ${f.detalle}`) };
       };
       // FIX duplicados: deduplicar SOLO por el teléfono de la persona que se
       // anota (input.telefono), NUNCA por el de quien escribe (remitente).
@@ -917,52 +920,53 @@ async function ejecutarTool(nombre, input, remitente) {
     }
 
     if (nombre === 'gestionar_turnos_cliente') {
-      const resultados = [];
-      for (const id of (input.turno_ids_quitar || [])) {
-        const r = await fetch(`${GYM_API}/turnos/${id}/quitar/${input.cliente_id}`, { method: 'DELETE', headers });
-        resultados.push({ accion: 'quitar', turno_id: id, ok: r.ok });
-      }
-      if ((input.turno_ids_agregar || []).length > 0) {
-        // Verificar turnos actuales del cliente
+      const agregarIds = (input.turno_ids_agregar || []).slice();
+      const quitarIds = (input.turno_ids_quitar || []).slice();
+      if (agregarIds.length > 0) {
+        // Contar sus turnos ANTES de tocar nada (antes se quitaba primero y,
+        // si después hacía falta autorización o el nuevo estaba lleno, ya
+        // había perdido el turno viejo).
         const rCli = await fetch(`${GYM_API}/clientes/${input.cliente_id}`, { headers });
         const cliData = await rCli.json();
         const turnosActuales = (cliData.turnos || []).length;
-        const turnosQuitar = (input.turno_ids_quitar || []).length;
-        const turnosPost = turnosActuales - turnosQuitar + (input.turno_ids_agregar || []).length;
+        const turnosPost = turnosActuales - quitarIds.length + agregarIds.length;
+        const evaluacion = turnosLib.evaluarCantidadTurnos({
+          actuales: turnosActuales, quitar: quitarIds.length, agregar: agregarIds.length });
 
-        if (turnosActuales >= 3) {
+        if (evaluacion === 'limite') {
           return { ok: false, limite: true, mensaje: `${cliData.nombre} ya tiene ${turnosActuales} turnos. Preguntale cuál quiere cambiar.` };
         }
-        if (turnosPost > 2) {
+        if (evaluacion === 'autorizacion') {
           // Supera el límite → guardar TODOS los turnos pedidos y pedir
-          // autorización. (FIX: antes se guardaba solo el primero, y al
-          // autorizar se cargaba 1 solo turno de los que pidió.)
-          const turnoIds = (input.turno_ids_agregar || []).slice();
+          // autorización. No se quita ni se asigna nada hasta que Cosaco diga SÍ.
           tercerTurnoPendiente.set(jefeDe(remitente), {
             clienteId: input.cliente_id,
             clienteNombre: input.cliente_nombre || cliData.nombre,
-            turnoIds,
-            quitarIds: (input.turno_ids_quitar || []).slice(),
+            turnoIds: agregarIds,
+            quitarIds,
             clienteFrom: remitente,
           });
           await enviarWhatsApp(jefeDe(remitente),
-            `⚠️ ${cliData.nombre} tiene ${turnosActuales} turno(s) y pide agregar ${turnoIds.length} más (quedaría con ${turnosPost}). ¿Autorizás TODOS? SÍ o NO`);
+            `⚠️ ${cliData.nombre} tiene ${turnosActuales} turno(s) y pide agregar ${agregarIds.length} más (quedaría con ${turnosPost}). ¿Autorizás TODOS? SÍ o NO`);
           return { ok: false, requiere_autorizacion: true, mensaje: 'Tu solicitud fue enviada al equipo para autorización. En breve te confirmamos 🏑' };
         }
       }
-      for (const id of (input.turno_ids_agregar || [])) {
-        const r = await fetch(`${GYM_API}/turnos/${id}/asignar/${input.cliente_id}`, { method: 'POST', headers });
-        let detalle = '';
-        if (!r.ok) { try { detalle = (await r.json()).detail || ''; } catch {} }
-        resultados.push({ accion: 'agregar', turno_id: id, ok: r.ok, detalle });
+      // Todo o nada: primero los nuevos; el viejo se quita solo si entraron todos.
+      const api = turnosLib.clienteApiTurnos(fetch, GYM_API, headers, input.cliente_id);
+      const res = await turnosLib.aplicarCambioTurnos(api, { agregarIds, quitarIds });
+      if (!res.ok) {
+        if (res.noDeshechos.length) {
+          await enviarWhatsApp(jefeDe(remitente),
+            `⚠️ Cliente ${input.cliente_nombre || input.cliente_id}: falló un cambio de turno y no pude deshacer los turnos ${res.noDeshechos.join(', ')}. Revisá la grilla.`).catch(() => {});
+        }
+        return { ok: false, resultados: res,
+          instruccion: `NO se hizo el cambio (fallaron: ${res.fallidos.map(f => f.turno_id + (f.detalle ? ' — ' + f.detalle : '')).join(', ')}). Sus turnos actuales quedaron como estaban. NO confirmes al cliente. Decile que el equipo lo está gestionando y llamá notificar_cosaco.` };
       }
-      const todoOk = resultados.every(r => r.ok);
-      if (!todoOk) {
-        const fallidos = resultados.filter(r => !r.ok);
-        return { ok: false, resultados,
-          instruccion: `NO se asignaron todos los turnos (fallaron: ${fallidos.map(f => f.turno_id + (f.detalle ? ' — ' + f.detalle : '')).join(', ')}). NO confirmes al cliente. Decile que el equipo lo está gestionando y llamá notificar_cosaco.` };
+      if (res.fallosQuitar.length) {
+        return { ok: false, resultados: res,
+          instruccion: `Se asignaron los turnos nuevos, pero NO se pudo quitar ${res.fallosQuitar.map(f => f.turno_id).join(', ')}. Decile al cliente que el turno nuevo quedó y que el equipo revisa el viejo, y llamá notificar_cosaco.` };
       }
-      return { ok: true, resultados };
+      return { ok: true, resultados: res };
     }
 
     if (nombre === 'suspender_cliente') {
@@ -2162,26 +2166,22 @@ async function procesarMensaje(mensaje, remitente, profileName = null) {
         if (mensajeUpper === 'SI' || mensajeUpper === 'S') {
           if (!GYM_TOKEN) await loginConReintentos(3, 3000);
           const hdrs = { Authorization: `Bearer ${GYM_TOKEN}` };
-          // Primero los quitados acordados (si el pedido incluía cambios)
-          for (const qid of (datos.quitarIds || [])) {
-            await fetch(`${GYM_API}/turnos/${qid}/quitar/${datos.clienteId}`, { method: 'DELETE', headers: hdrs }).catch(() => {});
-          }
-          // FIX: asignar TODOS los turnos autorizados (antes solo el primero)
+          // FIX: asignar TODOS los turnos autorizados (antes solo el primero).
+          // Todo o nada: el turno viejo se quita solo si entraron todos los nuevos.
           const ids = datos.turnoIds || (datos.turnoId ? [datos.turnoId] : []);
-          const ok = [], mal = [];
-          for (const tid of ids) {
-            const r = await fetch(`${GYM_API}/turnos/${tid}/asignar/${datos.clienteId}`, { method: 'POST', headers: hdrs });
-            if (r.ok) ok.push(tid); else mal.push(tid);
-          }
+          const api = turnosLib.clienteApiTurnos(fetch, GYM_API, hdrs, datos.clienteId);
+          const res = await turnosLib.aplicarCambioTurnos(api, { agregarIds: ids, quitarIds: datos.quitarIds || [] });
+          const ok = res.ok ? [...res.agregados, ...res.yaTenia] : [];
+          const mal = res.ok ? [] : res.fallidos.map(f => f.turno_id);
           logActividad('turnos_asignados', `${datos.clienteNombre}: ${ok.length} turno(s) autorizados`, ok.length, datos.clienteFrom);
           if (mal.length === 0) {
             await enviarWhatsApp(jefeDe(remitente), `✅ ${ok.length} turno(s) asignados a ${datos.clienteNombre}`);
             await enviarWhatsApp(datos.clienteFrom, `¡Listo! Tus ${ok.length} turno(s) fueron autorizados y asignados 🏑`, datos.clienteNombre);
           } else {
             await enviarWhatsApp(jefeDe(remitente),
-              `⚠️ ${datos.clienteNombre}: asigné ${ok.length}, fallaron ${mal.length} (turnos ${mal.join(', ')} — ¿llenos o bloqueados?). Revisá la grilla.`);
+              `⚠️ ${datos.clienteNombre}: no se pudo asignar (turnos ${mal.join(', ')} — ¿llenos o bloqueados?). No toqué nada: sus turnos quedaron como estaban.`);
             await enviarWhatsApp(datos.clienteFrom,
-              ok.length ? `Se asignaron ${ok.length} de tus turnos; el equipo está revisando el resto 🏑` : `Hubo un problema con la asignación; el equipo lo está revisando 🏑`,
+              `Hubo un problema con la asignación; tus turnos quedaron como estaban y el equipo lo está revisando 🏑`,
               datos.clienteNombre);
           }
         } else {
