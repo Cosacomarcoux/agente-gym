@@ -3,7 +3,7 @@ const express = require('express');
 const twilio = require('twilio');
 const Anthropic = require('@anthropic-ai/sdk');
 const { Pool } = require('pg');
-const cron = require('node-cron');
+const nodeCron = require('node-cron');
 const crypto = require('crypto');
 const guards = require('./guards');
 const turnosLib = require('./turnos');
@@ -18,7 +18,32 @@ const pool = new Pool({
 });
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+const twilioReal = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+
+// ── INTERRUPTOR DEL AGENTE (pausa) ───────────────────────────────────────────
+// Por defecto el agente está PAUSADO: no contesta los WhatsApp entrantes, no
+// corre los mensajes automáticos (recordatorios, mora, suspensiones, cumpleaños,
+// seguimiento, informes) y no manda nada por Twilio. Los datos no se tocan y los
+// mensajes entrantes se siguen guardando (se ven en el panel).
+// Para volver a prenderlo: en Railway, variable AGENT_ENABLED=true (y redeploy).
+const AGENTE_ACTIVO = process.env.AGENT_ENABLED === 'true';
+if (!AGENTE_ACTIVO) console.warn('[AGENTE] PAUSADO (AGENT_ENABLED != true): no responde ni envía mensajes automáticos.');
+// Todo envío automático pasa por este cliente: en pausa no sale nada.
+const twilioClient = AGENTE_ACTIVO ? twilioReal : {
+  messages: {
+    create: async (opts = {}) => {
+      console.log('[AGENTE PAUSADO] envío bloqueado →', opts.to);
+      return { sid: null, pausado: true };
+    },
+  },
+};
+// Los crons solo corren con el agente activo (menos el refresco del token).
+const cron = {
+  schedule: (expr, fn, opts) => nodeCron.schedule(expr, (...a) => {
+    if (!AGENTE_ACTIVO) return;
+    return fn(...a);
+  }, opts),
+};
 const GYM_API = 'https://hockeyvivo.up.railway.app';
 const TWILIO_FROM = process.env.TWILIO_WHATSAPP_NUMBER?.startsWith('whatsapp:')
   ? process.env.TWILIO_WHATSAPP_NUMBER
@@ -2725,7 +2750,7 @@ async function runJob(diaGrupo, tipoJob) {
 // Con tokens de 30 días + reinicios frecuentes zafaba; ahora los tokens duran
 // 48 h (Etapa 0 del backend), así que sin esto el bot muere a los 2 días.
 // Refrescamos cada 12 h: el token nunca llega ni cerca de vencer.
-cron.schedule('0 */12 * * *', () => loginConReintentos(3, 5000));
+nodeCron.schedule('0 */12 * * *', () => loginConReintentos(3, 5000));
 
 // Keep-warm: cada 4 min pingea el sistema para que no se "duerma" en Railway.
 // Sin esto, la primera llamada tras un rato de inactividad fallaba con 502/timeout
@@ -3052,6 +3077,7 @@ app.post('/webhook', (req, res) => {
     : null;
   guardarMensaje(remitente, profileName, mensaje || (media ? '📎 Imagen' : '[imagen]'), 'cliente', null, media);
   res.type('text/xml').send(new twilio.twiml.MessagingResponse().toString());
+  if (!AGENTE_ACTIVO) return; // pausado: se guarda el mensaje pero no se responde
   if (numMedia > 0 && (!mensaje || !mensaje.trim())) {
     // Comprobante (imagen sin texto) de un cliente. Primero intentamos RECONOCERLO
     // por su teléfono: si está registrado, solo le pedimos el monto (un paso menos).
@@ -3765,7 +3791,8 @@ app.post('/panel/enviar', async (req, res) => {
     if (tel.startsWith('549')) tel = tel.slice(3);       // 549 + área
     else if (tel.startsWith('54')) tel = tel.slice(2);   // 54 + área
     const to = `whatsapp:+549${tel}`;                    // Argentina: siempre 549
-    await twilioClient.messages.create({ from: TWILIO_FROM, to, body: mensaje });
+    // Envío manual de una persona desde el panel: funciona aunque el agente esté pausado.
+    await twilioReal.messages.create({ from: TWILIO_FROM, to, body: mensaje });
     // Auto-pausa: al responder a mano, el bot queda mudo 3h en esta charla para
     // no meter un mensaje automático encima de la respuesta de Cosaco.
     await pausarBot(telefono, 3).catch(() => {});
@@ -3810,6 +3837,7 @@ app.get('/admin/importar-telefonos', async (req, res) => {
 
 app.get('/test-jobs', async (req, res) => {
   if (req.query.secret !== 'hockeyvivo') return res.status(403).json({ error: 'Acceso denegado' });
+  if (!AGENTE_ACTIVO) return res.status(503).json({ error: 'Agente pausado (AGENT_ENABLED != true)' });
   const job = req.query.job;
   if (!job) return res.status(400).json({ error: 'job requerido: recordatorio, mora, suspension, cumpleanos, informe' });
   try {
@@ -3922,6 +3950,8 @@ app.get('/test-jobs', async (req, res) => {
     res.status(400).json({ error: `Job desconocido: ${job}` });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
+
+app.get('/estado', (req, res) => res.json({ ok: true, agente_activo: AGENTE_ACTIVO }));
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
