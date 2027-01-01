@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const guards = require('./guards');
 const turnosLib = require('./turnos');
 const vencLib = require('./vencimientos');
+const botones = require('./botones');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -28,6 +29,13 @@ const twilioReal = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUT
 // mensajes entrantes se siguen guardando (se ven en el panel).
 // Para volver a prenderlo: en Railway, variable AGENT_ENABLED=true (y redeploy).
 const AGENTE_ACTIVO = process.env.AGENT_ENABLED === 'true';
+// ── QUIÉN LES RESPONDE A LAS JUGADORAS ───────────────────────────────────────
+// Por defecto la IA YA NO conversa sola con las jugadoras: lo que escriben a mano
+// queda "para responder" en el panel, con una respuesta sugerida por la IA, y una
+// persona del equipo la revisa y la manda. Los avisos automáticos llevan botones
+// (botones.js) y los flujos fijos (pagos, inscripción, ausencia, baja) siguen
+// funcionando solos. Con IA_RESPONDE_CLIENTES=true vuelve el modo anterior.
+const IA_RESPONDE_CLIENTES = process.env.IA_RESPONDE_CLIENTES === 'true';
 if (!AGENTE_ACTIVO) console.warn('[AGENTE] PAUSADO (AGENT_ENABLED != true): no responde ni envía mensajes automáticos.');
 // Todo envío automático pasa por este cliente: en pausa no sale nada.
 const twilioClient = AGENTE_ACTIVO ? twilioReal : {
@@ -224,6 +232,14 @@ async function initDB() {
       vencimiento DATE NOT NULL,
       enviado_en TIMESTAMPTZ DEFAULT NOW(),
       PRIMARY KEY (cliente_id, tipo, vencimiento)
+    );
+    -- Conversaciones que esperan respuesta de una persona (desde el panel) y
+    -- la respuesta que sugiere la IA para cada una.
+    CREATE TABLE IF NOT EXISTS atencion_pendiente (
+      telefono VARCHAR(50) PRIMARY KEY,
+      motivo VARCHAR(200),
+      borrador TEXT,
+      creado TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE TABLE IF NOT EXISTS estado_cliente (
       telefono VARCHAR(50) NOT NULL,
@@ -1805,7 +1821,123 @@ async function manejarMenu(remitente, mensaje, profileName) {
   await mostrarMenuPrincipal(remitente);
 }
 
-async function procesarMensaje(mensaje, remitente, profileName = null) {
+// ════════════════════════════════════════════════════════════════════════════
+//  BOTONES DE LOS AVISOS + CONVERSACIONES PARA RESPONDER (una persona, desde el panel)
+// ════════════════════════════════════════════════════════════════════════════
+// Promesa de pago futuro ("te pago el viernes" o el botón "Pago en unos días"):
+// solo aviso al equipo, no se encola nada.
+async function responderPromesaPago(remitente, cliP, mensaje) {
+  const quien = cliP ? cliP.nombre : String(remitente).replace('whatsapp:', '');
+  const ultimo = promesaAvisada.get(remitente) || 0;
+  if (Date.now() - ultimo > 3600000) {
+    promesaAvisada.set(remitente, Date.now());
+    enviarWhatsApp(jefeDe(remitente),
+      `📣 ${quien} avisó que va a pagar más adelante: "${String(mensaje).slice(0, 120)}"\n(Solo aviso — no hay nada que confirmar)`).catch(() => {});
+    logActividad('promesa_pago', quien, null, remitente);
+  }
+  const nombre1 = cliP && cliP.nombre ? cliP.nombre.split(' ')[0] : '';
+  await enviarWhatsApp(remitente,
+    `¡Perfecto${nombre1 ? ', ' + nombre1 : ''}! No hay problema, quedamos a la espera. Cuando lo abones avisanos por acá y listo 🏑`,
+    cliP ? cliP.nombre : null);
+}
+
+// Aviso al equipo (a quien confirma). Por plantilla si existe, así llega aunque
+// hayan pasado más de 24 h. Una sola línea: los saltos rompen la plantilla.
+async function avisarEquipo(msg) {
+  const linea = String(msg).replace(/\s*\n+\s*/g, ' | ');
+  const sid = process.env.TEMPLATE_NOTIFICACION_COSACO;
+  if (sid) return enviarTemplate(CONFIRMADOR, sid, { "1": linea }, linea, 'Cosaco').catch(() => {});
+  return enviarWhatsApp(CONFIRMADOR, linea).catch(() => {});
+}
+
+// Deja la conversación "para responder" en el panel y avisa al equipo (como
+// mucho un aviso cada 30 min por conversación). Con conBorrador, la IA arma una
+// respuesta sugerida que la persona revisa antes de mandar.
+const avisoParaResponder = new Map();
+async function marcarParaResponder(remitente, quien, mensaje, motivo, { conBorrador = false, cliente = null } = {}) {
+  await pool.query(
+    `INSERT INTO atencion_pendiente (telefono, motivo, borrador) VALUES ($1, $2, NULL)
+     ON CONFLICT (telefono) DO UPDATE SET motivo = $2, borrador = NULL, creado = NOW()`,
+    [remitente, String(motivo).slice(0, 200)]);
+  try { notificarPanel(remitente); } catch { /* SSE opcional */ }
+  logActividad('para_responder', `${quien}: ${motivo}`, null, remitente);
+  const ultimo = avisoParaResponder.get(remitente) || 0;
+  if (Date.now() - ultimo > 30 * 60000) {
+    avisoParaResponder.set(remitente, Date.now());
+    await avisarEquipo(`💬 ${quien} ${motivo}: "${String(mensaje || '').slice(0, 140)}". Respondele desde el panel${conBorrador ? ' (vas a ver una respuesta sugerida para revisar)' : ''}.`);
+  }
+  if (conBorrador) generarBorrador(remitente, cliente).catch(e => console.error('[BORRADOR]', e.message));
+}
+
+const PROMPT_BORRADOR = `Ayudás al equipo de Hockey Vivo (gimnasio de hockey en Santiago del Estero) a contestar los WhatsApp de las jugadoras y sus familias. Escribís UNA respuesta sugerida que una persona del equipo va a revisar, corregir si hace falta y mandar con su nombre.
+- Español argentino, cercano, corto (1 a 3 oraciones), como escribe un profe que conoce a la jugadora. Nada de frases de call center.
+- NO confirmes pagos, turnos, inscripciones ni bajas: eso lo hace la persona en el sistema. Podés decir que lo revisás y le confirmás.
+- Si no sabés un dato, no lo inventes: escribí [completar] en ese lugar.
+- Devolvé SOLO el texto del mensaje, sin comillas ni explicaciones.
+Datos del gimnasio: Moreno (N) 55 entre Andes y Rivadavia. Horarios: Lun/Mié/Vie 18:30-21 h, Mar/Jue 16-21 h. Planes: 1 vez por semana $35.000, 2 veces $42.000 (el de 3 veces no se ofrece). Pago: transferencia al alias hockeyvivo o efectivo en el gimnasio. Primera clase gratis. Traer palo, botines y agua. Cupos: https://hockeyvivo.up.railway.app/cupos`;
+
+async function generarBorrador(remitente, cliente) {
+  const { rows } = await pool.query(
+    `SELECT rol, texto FROM conversaciones
+     WHERE telefono = $1 AND rol IN ('cliente', 'agente', 'agente-cosaco') AND texto <> '[sin texto]'
+     ORDER BY timestamp DESC LIMIT 12`, [remitente]);
+  if (!rows.length) return;
+  const charla = rows.reverse().map(r => `${r.rol === 'cliente' ? 'Jugadora' : 'Hockey Vivo'}: ${r.texto}`).join('\n');
+  const ficha = cliente
+    ? `Quién escribe: ${cliente.nombre} (plan ${cliente.plan || '?'}, estado ${cliente.estado || '?'}, vence ${cliente.fecha_vencimiento || '?'}).`
+    : 'Quién escribe: número que no está registrado en el sistema.';
+  const hoy = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'long', day: 'numeric', month: 'long' });
+  const r = await anthropic.messages.create({
+    model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5',
+    max_tokens: 400,
+    system: PROMPT_BORRADOR,
+    messages: [{ role: 'user', content: `${ficha}\nHoy es ${hoy}.\n\nÚltimos mensajes:\n${charla}\n\nEscribí la respuesta sugerida al último mensaje de la jugadora.` }],
+  });
+  const texto = (r.content.find(b => b.type === 'text')?.text || '').trim();
+  if (!texto) return;
+  await pool.query(`UPDATE atencion_pendiente SET borrador = $2 WHERE telefono = $1`, [remitente, texto.slice(0, 1500)]);
+  try { notificarPanel(remitente); } catch { /* SSE opcional */ }
+}
+
+// Botón tocado en un aviso. Devuelve true si lo manejó.
+async function manejarBoton(accion, remitente, mensaje, profileName) {
+  if (!GYM_TOKEN) await loginConReintentos(3, 3000);
+  const cli = await buscarClientePorTelefono(remitente).catch(() => null);
+  const nombre = cli && cli.nombre ? cli.nombre : null;
+  const n1 = nombre ? ', ' + nombre.split(' ')[0] : '';
+  const quien = nombre || profileName || String(remitente).replace('whatsapp:', '');
+  logActividad('boton_' + accion, quien, null, remitente);
+  if (accion === 'pague') {
+    if (cli && cli.id) {
+      await pedirMontoConSugerencia(remitente, cli, 'Transferencia');
+    } else {
+      pagosEsperandoNombre.set(remitente, { metodo: 'Transferencia' });
+      await enviarWhatsApp(remitente, `¡Gracias por avisarnos! Para registrarlo rápido escribime así 👇\n*Pagué 35000 por Nombre Apellido*\n(el nombre de la jugadora tal como está registrada; si escribís por tu hija, el de ella) 🏑`);
+    }
+    return true;
+  }
+  if (accion === 'pago_luego') {
+    await responderPromesaPago(remitente, cli, mensaje || botones.BOTONES.pago_luego);
+    return true;
+  }
+  if (accion === 'mantener_turno' || accion === 'dejar_turno') {
+    if (await manejarRespuestaAusencia(remitente, accion === 'mantener_turno' ? 'si' : 'no')) return true;
+    // Sin consulta abierta (ya respondió antes): que lo vea una persona.
+    await marcarParaResponder(remitente, quien, mensaje, `tocó "${botones.BOTONES[accion]}"`);
+    await enviarWhatsApp(remitente, `¡Gracias${n1}! Le paso tu respuesta al equipo y te escriben por acá 🏑`, nombre);
+    return true;
+  }
+  if (accion === 'hablar' || accion === 'quiero_volver') {
+    await marcarParaResponder(remitente, quien, mensaje, accion === 'hablar' ? 'pidió hablar con el profe' : 'quiere volver');
+    await enviarWhatsApp(remitente, accion === 'hablar'
+      ? `¡Listo${n1}! Le aviso al profe y te escribe por acá 🏑`
+      : `¡Qué bueno${n1}! Le aviso al equipo y te escriben por acá para buscarte un turno 🏑`, nombre);
+    return true;
+  }
+  return false;
+}
+
+async function procesarMensaje(mensaje, remitente, profileName = null, buttonPayload = null) {
   try {
     // "esCosaco" ahora significa "es un OPERADOR" (Cosaco o el administrativo).
     // Se mantiene el nombre de la variable para no tocar las ~10 ramas de abajo.
@@ -1818,6 +1950,12 @@ async function procesarMensaje(mensaje, remitente, profileName = null) {
     if (!esCosaco && await botPausado(remitente)) {
       console.log('Bot pausado para', remitente, '— no responde (Cosaco al control)');
       return;
+    }
+
+    // ── BOTÓN TOCADO EN UN AVISO (determinístico, nunca la IA) ─────────────
+    if (!esCosaco) {
+      const accion = botones.accionDeBoton(buttonPayload, mensaje);
+      if (accion && await manejarBoton(accion, remitente, mensaje, profileName)) return;
     }
     const mensajeUpper = mensaje.trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const esSiNo = ['SI', 'S', 'NO', 'N'].includes(mensajeUpper);
@@ -2536,22 +2674,11 @@ async function procesarMensaje(mensaje, remitente, profileName = null) {
       // No se encola NADA (nada de confirmaciones de $0). Solo un aviso
       // informativo, con throttle de 1 h por cliente para no spamear.
       if (esIntFutura && !esPagoRealizado) {
-        const cliP = await buscarClientePorTelefono(remitente).catch(() => null);
-        const quien = cliP ? cliP.nombre : remitente.replace('whatsapp:', '');
-        const ultimo = promesaAvisada.get(remitente) || 0;
-        if (Date.now() - ultimo > 3600000) {
-          promesaAvisada.set(remitente, Date.now());
-          enviarWhatsApp(jefeDe(remitente),
-            `📣 ${quien} avisó que va a pagar más adelante: "${mensaje.slice(0, 120)}"\n(Solo aviso — no hay nada que confirmar)`).catch(() => {});
-          logActividad('promesa_pago', quien, null, remitente);
-        }
         // CLAVE: es una PROMESA de pago futuro → responder amable y CORTAR acá.
         // Nunca preguntarle el monto ni pasarlo a la IA (evita el "¿cuánto
         // transferiste?" cuando el cliente solo dijo que paga más adelante).
-        const nombre1 = cliP && cliP.nombre ? cliP.nombre.split(' ')[0] : '';
-        await enviarWhatsApp(remitente,
-          `¡Perfecto${nombre1 ? ', ' + nombre1 : ''}! No hay problema, quedamos a la espera. Cuando lo abones avisanos por acá y listo 🏑`,
-          cliP ? cliP.nombre : null);
+        const cliP = await buscarClientePorTelefono(remitente).catch(() => null);
+        await responderPromesaPago(remitente, cliP, mensaje);
         return;
       }
 
@@ -2613,7 +2740,19 @@ async function procesarMensaje(mensaje, remitente, profileName = null) {
       }
     }
 
-    // ── 6. TODO LO DEMÁS → Claude ──────────────────────────────────────────
+    // ── 6a. JUGADORAS: lo que escriben a mano lo responde una PERSONA ─────────
+    // La IA no les contesta sola: la conversación queda "para responder" en el
+    // panel con una respuesta sugerida, y se le avisa al equipo.
+    if (!esCosaco && !IA_RESPONDE_CLIENTES) {
+      if (guards.esSoloAgradecimiento(mensaje)) return; // "gracias", "ok": nada que responder
+      if (!GYM_TOKEN) await loginConReintentos(3, 3000);
+      const cliX = await buscarClientePorTelefono(remitente).catch(() => null);
+      const quien = cliX ? cliX.nombre : (profileName || String(remitente).replace('whatsapp:', ''));
+      await marcarParaResponder(remitente, quien, mensaje, 'escribió', { conBorrador: true, cliente: cliX });
+      return;
+    }
+
+    // ── 6. TODO LO DEMÁS → Claude (Cosaco, o jugadoras con IA_RESPONDE_CLIENTES) ─
     if (!GYM_TOKEN) await loginConReintentos(3, 3000);
     const clienteIdentificado = await buscarClientePorTelefono(remitente);
     const messages = await getHistorial(remitente);
@@ -2740,7 +2879,10 @@ async function runAvisosVencimiento(soloTipo) {
     );
     if (!rowCount) continue; // ya se le mandó este aviso por este vencimiento
     const nombre = c.nombre.split(' ')[0];
-    await enviarTemplate(c.telefono, templateMap[c.tipo], { "1": nombre }, textoParaTipo(c.tipo, nombre));
+    // Con botones si la plantilla nueva ya está aprobada y cargada; si no, la vieja.
+    const pl = botones.plantillaParaAviso(c.tipo, process.env, templateMap[c.tipo]);
+    await enviarTemplate(c.telefono, pl.sid, { "1": nombre },
+      pl.conBotones ? botones.textoConBotones(c.tipo, { 1: nombre }) : textoParaTipo(c.tipo, nombre));
     if (c.tipo === 'suspension') {
       await pool.query(
         `INSERT INTO suspensiones_pendientes (cliente_id, cliente_nombre, telefono)
@@ -2893,7 +3035,9 @@ const fechaCorta = iso => { const [y, m, d] = String(iso).split('-'); return `${
 async function enviarMensajeSeguimiento(a, hdrs) {
   const nombre1 = (a.nombre || '').split(' ')[0];
   const textoSeg = `Hola ${nombre1}! 👋 ¿Cómo te fue en tu entrenamiento? Para asegurar tu lugar, recordá que se abona el mes por adelantado: transferencia al alias hockeyvivo o en efectivo, como te quede cómodo 🏑`;
-  await enviarTemplate(a.telefono, SID_SEGUIMIENTO(), { "1": nombre1 }, textoSeg, a.nombre);
+  const pl = botones.plantillaParaAviso('seguimiento', process.env, SID_SEGUIMIENTO());
+  await enviarTemplate(a.telefono, pl.sid, { "1": nombre1 },
+    pl.conBotones ? botones.textoConBotones('seguimiento', { 1: nombre1 }) : textoSeg, a.nombre);
   await fetch(`${GYM_API}/clientes/${a.id}/seguimiento-enviado`, { method: 'POST', headers: hdrs }).catch(() => {});
   logActividad('seguimiento', a.nombre, null, a.telefono);
   console.log(`[SEGUIMIENTO] presente → mensaje a ${a.nombre}`);
@@ -2908,7 +3052,12 @@ async function preguntarSiMantieneTurno(a, fecha) {
      ON CONFLICT (telefono) DO UPDATE SET cliente_id = $2, cliente_nombre = $3, creada = NOW()`,
     [guards.normalizarWhatsApp(a.telefono), a.id, a.nombre]);
   const sidPropia = process.env.TEMPLATE_CONSULTA_AUSENCIA;
-  if (sidPropia) {
+  const sidBotones = process.env[botones.PLANTILLAS.ausencia.env];
+  if (sidBotones) {
+    // Con botones "Mantener mi turno" / "Dejarlo libre" ({{1}} nombre, {{2}} fecha).
+    const vars = { "1": nombre1, "2": fechaCorta(fecha) };
+    await enviarTemplate(a.telefono, sidBotones, vars, botones.textoConBotones('ausencia', vars), a.nombre);
+  } else if (sidPropia) {
     const textoGuardar = `Hola ${nombre1}! 👋 Vimos que faltaste al entrenamiento del ${fechaCorta(fecha)}. ¿Querés mantener tu turno en Hockey Vivo? Respondé SÍ para guardarlo o NO si preferís dejarlo libre para otra jugadora. 🏑`;
     await enviarTemplate(a.telefono, sidPropia, { "1": nombre1, "2": fechaCorta(fecha) }, textoGuardar, a.nombre);
   } else {
@@ -3101,7 +3250,7 @@ app.post('/webhook', (req, res) => {
     }
     return;
   }
-  procesarMensaje(mensaje, remitente, profileName);
+  procesarMensaje(mensaje, remitente, profileName, req.body.ButtonPayload || null);
 });
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -3280,7 +3429,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .ph-txt{font-size:11px;color:#888;font-style:italic}
 .ph{display:flex;align-items:center;justify-content:center;height:100%;color:#999;font-size:15px}
 .ia{padding:10px 16px;background:#f0f2f5;display:flex;gap:8px;align-items:center;flex-shrink:0}
-.ia input{flex:1;padding:10px 14px;border-radius:24px;border:none;font-size:16px;outline:none}
+.ia input,.ia textarea{flex:1;padding:10px 14px;border-radius:20px;border:none;font-size:16px;outline:none;font-family:inherit;resize:none;max-height:140px;line-height:1.35}
+.sug{background:#fff8e1;border-top:1px solid #f0d98c;padding:10px 16px;flex-shrink:0;font-size:13px;color:#4a4a4a}
+.sug-t b{color:#8a6d00;display:block;margin-bottom:4px}
+.sug-t span{white-space:pre-wrap;display:block}
+.sug-b{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
+.sug-b button{background:#075e54;color:#fff;border:none;border-radius:16px;padding:6px 12px;font-size:13px;cursor:pointer}
+.sug-b button.sec{background:#e0e0e0;color:#333}
 .ia button{background:#075e54;color:#fff;border:none;border-radius:50%;width:42px;height:42px;font-size:18px;cursor:pointer}
 @media(max-width:768px){
   .app{max-width:100vw}
@@ -3332,8 +3487,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
       <button class="ctrl-btn" id="btn-control" style="display:none" onclick="toggleControl()">🤖 Bot activo</button>
     </div>
     <div class="msgs" id="msgs"><div class="ph">← Seleccioná una conversación</div></div>
+    <div class="sug" id="sug" style="display:none">
+      <div class="sug-t"><b id="sug-mot">Para responder</b><span id="sug-txt"></span></div>
+      <div class="sug-b"><button id="btn-usar" style="display:none">Usar respuesta sugerida</button><button id="btn-resuelto" class="sec">No hace falta responder</button></div>
+    </div>
     <div class="ia" id="ia" style="display:none">
-      <input type="text" id="mi" placeholder="Escribí un mensaje...">
+      <textarea id="mi" rows="1" placeholder="Escribí un mensaje..."></textarea>
       <button id="btn-enviar">➤</button>
     </div>
   </div>
@@ -3344,6 +3503,44 @@ let todosLosHilos = [];
 let tabActual = 'todos';
 let pausaActual = false;
 let _ultimoConteoHilo = 0;
+let borradorActual = null;
+// Barra "Para responder": motivo + respuesta sugerida por la IA (la persona la
+// revisa, la corrige si hace falta y la manda).
+function pintarSugerencia(d) {
+  const box = document.getElementById('sug');
+  if (!d || !d.para_responder) { box.style.display = 'none'; borradorActual = null; return; }
+  borradorActual = d.borrador || null;
+  document.getElementById('sug-mot').textContent = 'Para responder' + (d.motivo ? ' · ' + d.motivo : '');
+  document.getElementById('sug-txt').textContent = borradorActual
+    ? 'Respuesta sugerida: ' + borradorActual
+    : (d.motivo === 'escribió' ? 'Armando una respuesta sugerida...' : '');
+  document.getElementById('btn-usar').style.display = borradorActual ? 'inline-block' : 'none';
+  box.style.display = 'block';
+}
+function usarSugerencia() {
+  if (!borradorActual) return;
+  const input = document.getElementById('mi');
+  input.value = borradorActual;
+  autoAlto();
+  input.focus();
+}
+async function marcarResuelto() {
+  if (!telefonoActual) return;
+  try {
+    await pedir('/panel/resuelto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ telefono: telefonoActual }),
+    });
+    pintarSugerencia(null);
+    cargarHilos();
+  } catch (e) { mostrarBanner('No se pudo marcar: ' + e.message); }
+}
+function autoAlto() {
+  const input = document.getElementById('mi');
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+}
 const mob = () => window.innerWidth <= 768;
 
 function cambiarTab(t) {
@@ -3506,6 +3703,7 @@ async function abrirHilo(telefono, nombre, divEl) {
   // Estado del botón "tomar el control"
   pausaActual = !!d.pausado;
   pintarBotonControl();
+  pintarSugerencia(d);
 
   msgs.innerHTML = '';
   msgs.appendChild(construirWrap(d.mensajes || []));
@@ -3619,6 +3817,7 @@ async function enviar() {
   if (!texto || !telefonoActual) return;
   const btn = document.getElementById('btn-enviar');
   input.value = '';
+  autoAlto();
   if (btn) { btn.disabled = true; btn.textContent = '...'; }
   try {
     await pedir('/panel/enviar', {
@@ -3640,7 +3839,10 @@ async function enviar() {
 
 document.getElementById('btn-volver').addEventListener('click', volver);
 document.getElementById('btn-enviar').addEventListener('click', enviar);
-document.getElementById('mi').addEventListener('keydown', e => { if (e.key === 'Enter') enviar(); });
+document.getElementById('mi').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(); } });
+document.getElementById('mi').addEventListener('input', autoAlto);
+document.getElementById('btn-usar').addEventListener('click', usarSugerencia);
+document.getElementById('btn-resuelto').addEventListener('click', marcarResuelto);
 
 // ── AUTO-ACTUALIZACIÓN ──────────────────────────────────────────────────────
 // Refresca la lista y la conversación abierta cada 8s, sin recargar la página.
@@ -3653,6 +3855,7 @@ async function refrescarHiloAbierto() {
   catch (e) { return; }
   pausaActual = !!d.pausado;
   pintarBotonControl();
+  pintarSugerencia(d);
   const n = (d.mensajes || []).length;
   if (n === _ultimoConteoHilo) return;   // no hay mensajes nuevos
   const msgs = document.getElementById('msgs');
@@ -3705,13 +3908,16 @@ app.get('/panel/data', async (req, res) => {
         c.texto AS ultimo_texto,
         c.rol  AS ultimo_rol,
         c.timestamp AS ultimo_timestamp,
-        EXISTS(SELECT 1 FROM conversaciones_pausadas p WHERE p.telefono = c.telefono AND p.pausado_hasta > NOW()) AS pausado
+        EXISTS(SELECT 1 FROM conversaciones_pausadas p WHERE p.telefono = c.telefono AND p.pausado_hasta > NOW()) AS pausado,
+        EXISTS(SELECT 1 FROM atencion_pendiente a WHERE a.telefono = c.telefono) AS para_responder
       FROM conversaciones c
       WHERE c.id = (SELECT id FROM conversaciones sub WHERE sub.telefono = c.telefono ORDER BY sub.timestamp DESC LIMIT 1)
       ORDER BY c.timestamp DESC
     `);
-    // "pendiente" = el último mensaje es del cliente (espera respuesta humana)
-    for (const h of rows) h.pendiente = (h.ultimo_rol === 'cliente');
+    // "pendiente" = espera respuesta de una persona: el último mensaje es del
+    // cliente, o quedó marcada "para responder" (escribió a mano o tocó un botón
+    // que pide hablar con alguien, aunque el bot ya le haya contestado el acuse).
+    for (const h of rows) h.pendiente = (h.ultimo_rol === 'cliente') || !!h.para_responder;
     res.json({ hilos: rows });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -3761,7 +3967,14 @@ app.get('/panel/hilo', async (req, res) => {
       [req.query.telefono]
     );
     const pausado = await botPausado(req.query.telefono);
-    res.json({ mensajes: rows, pausado });
+    const { rows: at } = await pool.query(
+      `SELECT motivo, borrador FROM atencion_pendiente WHERE telefono = $1`, [req.query.telefono]);
+    res.json({
+      mensajes: rows, pausado,
+      para_responder: at.length > 0,
+      motivo: at.length ? at[0].motivo : null,
+      borrador: at.length ? at[0].borrador : null,
+    });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -3804,6 +4017,8 @@ app.post('/panel/enviar', async (req, res) => {
     // teléfono del hilo (antes usaba 'to' normalizado y el mensaje aparecía en
     // un hilo separado, como si fuera otra conversación)
     logActividad('mensaje_manual', `Cosaco → ${telefono}`, null, telefono);
+    // Ya le respondió una persona: sale de "para responder".
+    await pool.query(`DELETE FROM atencion_pendiente WHERE telefono = $1`, [telefono]).catch(() => {});
     res.json({ ok: true });
   } catch (err) {
     console.error('[PANEL/ENVIAR]', err.code, err.message);
@@ -3815,6 +4030,17 @@ app.post('/panel/enviar', async (req, res) => {
         : (err.message || 'Error enviando'),
     });
   }
+});
+
+// "No hace falta responder": saca la conversación de "para responder".
+app.post('/panel/resuelto', async (req, res) => {
+  const { telefono } = req.body;
+  if (!telefono) return res.status(400).json({ error: 'Falta telefono' });
+  try {
+    await pool.query(`DELETE FROM atencion_pendiente WHERE telefono = $1`, [telefono]);
+    try { notificarPanel(telefono); } catch { /* SSE opcional */ }
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/admin/importar-telefonos', async (req, res) => {

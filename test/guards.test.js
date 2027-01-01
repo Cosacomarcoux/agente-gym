@@ -447,3 +447,9 @@ test('respuestaMantenerTurno: si / no / sin definir', () => {
   for (const t of ['hola', 'cuánto sale el plan?'])
     assert.strictEqual(g.respuestaMantenerTurno(t), null, t);
 });
+
+test('esSoloAgradecimiento: gracias/ok no necesitan respuesta; hola o una consulta sí', () => {
+  const g = require('../guards');
+  for (const m of ['Gracias!', 'muchas gracias', 'ok', 'Dale gracias', '👍']) assert.strictEqual(g.esSoloAgradecimiento(m), true, m);
+  for (const m of ['hola', 'si', 'no', 'gracias, una consulta: ¿hay lugar el jueves?', '']) assert.strictEqual(g.esSoloAgradecimiento(m), false, m);
+});

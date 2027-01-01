@@ -376,6 +376,17 @@ function esCortesia(texto) {
   return /^(gracias+|muchas gracias|mil gracias|graciasss*|ok|oka|okey|okay|dale|listo|lista|perfecto|barbaro|buenisimo|genial|de nada|joya|copado|copada|si|sii+|no|nop|hola+|buenas|buen dia|buenos dias|buenas tardes|buenas noches|chau|saludos|excelente|va|vale|👍|🙏|❤️)$/.test(t);
 }
 
+// Solo un agradecimiento o un "ok" suelto: no hace falta que una persona lo
+// responda. Más estricto que esCortesia ("hola", "sí" o "no" sí se atienden,
+// porque pueden ser el arranque de una consulta o la respuesta a una pregunta).
+function esSoloAgradecimiento(texto) {
+  const crudo = String(texto || '').trim();
+  if (/^(\p{Extended_Pictographic}|\uFE0F|\s)+$/u.test(crudo)) return true; // solo emojis (👍 🙏 ❤️)
+  const t = normalizarTexto(texto).replace(/[!.¡]+/g, '').trim();
+  if (!t) return false;
+  return /^(gracias+|muchas gracias|mil gracias|gracias profe|ok|oka|okey|okay|dale|dale gracias|listo|perfecto|genial|joya|buenisimo|de nada|👍|🙏|❤️|🙌)$/.test(t);
+}
+
 // Un monto es válido para registrar un pago solo si es un número > 0.
 function montoValido(n) {
   const x = Number(n);
@@ -497,6 +508,7 @@ module.exports = {
   parsearPagosPorTerceros,
   diasHabilesDesde,
   respuestaMantenerTurno,
+  esSoloAgradecimiento,
   parsearPagosLibres,
   esPedidoDeRegistroPago,
   montoValido,
