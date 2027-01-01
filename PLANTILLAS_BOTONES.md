@@ -1,11 +1,12 @@
 # Plantillas con botones para crear en Twilio
 
-En Twilio: Messaging > Content Template Builder > Create new > tipo **Quick reply**, idioma Español, categoría **Utility**. Copiá el texto y los botones tal cual (el ID de cada botón es el que va entre paréntesis). Cuando Meta la apruebe, copiá su SID (empieza con HX) en la variable de Railway que dice cada una.
+En Twilio: Messaging > Content Template Builder > Create new > Content type **Quick reply**, idioma Spanish, categoría **Utility**. Copiá el texto y los botones tal cual (el ID de cada botón es el que va entre paréntesis). Cuando Meta la apruebe, copiá su SID (empieza con HX) en la variable de Railway que dice cada una.
 
-Mientras una variable no esté cargada, el bot sigue mandando la plantilla vieja de ese aviso, así que se pueden ir cargando de a una.
+Para probar una ya cargada sin escribirle a ninguna jugadora: /test-jobs?job=botones-<tipo> (te llega solo a vos).
 
-## Recordatorio (el día antes del vencimiento)
+## 3 días antes del vencimiento
 
+Nombre sugerido: `hv_recordatorio_botones`  
 Variable de Railway: `TEMPLATE_RECORDATORIO_BOTONES`
 
 Texto:
@@ -19,13 +20,14 @@ Botones:
 - Pago en unos días (pago_luego)
 - Hablar con el profe (hablar)
 
-## Mora (4 a 6 días después)
+## El día del vencimiento
 
-Variable de Railway: `TEMPLATE_MORA_BOTONES`
+Nombre sugerido: `hv_vence_hoy_botones`  
+Variable de Railway: `TEMPLATE_VENCE_HOY_BOTONES`
 
 Texto:
 
-> Hola {{1}}! 👋 Todavía no nos figura el pago de tu mes en Hockey Vivo. Si ya lo hiciste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑
+> Hola {{1}}! 👋 Hoy vence tu mes en Hockey Vivo. Podés transferir al alias hockeyvivo o pagar en efectivo en el gimnasio. Cuando lo hagas, tocá "Ya pagué" y lo anotamos 🏑
 
 Ejemplo de las variables: {{1}} = Clara
 
@@ -34,22 +36,25 @@ Botones:
 - Pago en unos días (pago_luego)
 - Hablar con el profe (hablar)
 
-## Suspensión (10 a 12 días después)
+## 5 días después del vencimiento (aviso de suspensión)
 
+Nombre sugerido: `hv_suspension_botones`  
 Variable de Railway: `TEMPLATE_SUSPENSION_BOTONES`
 
 Texto:
 
-> Hola {{1}}! 👋 Tu lugar en Hockey Vivo quedó en pausa porque no registramos el pago del mes. Cuando quieras volver, tocá "Quiero volver" y te buscamos un turno 🏑
+> Hola {{1}}! 👋 Tu mes en Hockey Vivo venció hace 5 días y todavía no nos figura el pago. Si no lo registramos, vamos a tener que suspender tu lugar en los turnos. Si ya pagaste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑
 
 Ejemplo de las variables: {{1}} = Clara
 
 Botones:
-- Quiero volver (quiero_volver)
+- Ya pagué (pague)
+- Pago en unos días (pago_luego)
 - Hablar con el profe (hablar)
 
-## Seguimiento de alumna nueva que vino a entrenar
+## Alumna nueva que vino a entrenar
 
+Nombre sugerido: `hv_seguimiento_botones`  
 Variable de Railway: `TEMPLATE_SEGUIMIENTO_BOTONES`
 
 Texto:
@@ -65,6 +70,7 @@ Botones:
 
 ## Alumna nueva que faltó
 
+Nombre sugerido: `hv_ausencia_botones`  
 Variable de Railway: `TEMPLATE_AUSENCIA_BOTONES`
 
 Texto:
@@ -77,3 +83,6 @@ Botones:
 - Mantener mi turno (mantener_turno)
 - Dejarlo libre (dejar_turno)
 
+## Si falta alguna
+
+El día del vencimiento usa la plantilla vieja del recordatorio (TEMPLATE_RECORDATORIO) mientras no esté la de botones. El aviso de 3 días antes y el de suspensión no salen hasta que cargues su plantilla (el SÍ/NO de suspensión te llega igual).

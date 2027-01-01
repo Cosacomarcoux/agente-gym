@@ -33,15 +33,15 @@ const PLANTILLAS = {
     texto: 'Hola {{1}}! 👋 Tu mes en Hockey Vivo está por vencer. Podés transferir al alias hockeyvivo o pagar en efectivo en el gimnasio. Cuando lo hagas, tocá "Ya pagué" y lo anotamos 🏑',
     botones: ['pague', 'pago_luego', 'hablar'],
   },
-  mora: {
-    env: 'TEMPLATE_MORA_BOTONES',
-    texto: 'Hola {{1}}! 👋 Todavía no nos figura el pago de tu mes en Hockey Vivo. Si ya lo hiciste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑',
+  vence_hoy: {
+    env: 'TEMPLATE_VENCE_HOY_BOTONES',
+    texto: 'Hola {{1}}! 👋 Hoy vence tu mes en Hockey Vivo. Podés transferir al alias hockeyvivo o pagar en efectivo en el gimnasio. Cuando lo hagas, tocá "Ya pagué" y lo anotamos 🏑',
     botones: ['pague', 'pago_luego', 'hablar'],
   },
   suspension: {
     env: 'TEMPLATE_SUSPENSION_BOTONES',
-    texto: 'Hola {{1}}! 👋 Tu lugar en Hockey Vivo quedó en pausa porque no registramos el pago del mes. Cuando quieras volver, tocá "Quiero volver" y te buscamos un turno 🏑',
-    botones: ['quiero_volver', 'hablar'],
+    texto: 'Hola {{1}}! 👋 Tu mes en Hockey Vivo venció hace 5 días y todavía no nos figura el pago. Si no lo registramos, vamos a tener que suspender tu lugar en los turnos. Si ya pagaste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑',
+    botones: ['pague', 'pago_luego', 'hablar'],
   },
   seguimiento: {
     env: 'TEMPLATE_SEGUIMIENTO_BOTONES',

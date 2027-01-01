@@ -2865,13 +2865,20 @@ function textoParaTipo(tipoJob, nombre) {
 // ANTES de mandarlo, así un reinicio o una corrida doble no lo repite.
 async function runAvisosVencimiento(soloTipo) {
   const clientes = await clientesConAvisoHoy(soloTipo);
+  // Plantilla vieja (sin botones) solo donde su texto sirve: la del recordatorio
+  // viejo dice "Hoy vence tu plan", así que va para el día del vencimiento. Para
+  // los 3 días antes y el aviso de suspensión no hay plantilla vieja que diga lo
+  // correcto: hasta que se cargue la de botones, esos avisos no salen (el SÍ/NO
+  // de suspensión a Cosaco sale igual).
   const templateMap = {
-    recordatorio: process.env.TEMPLATE_RECORDATORIO,
-    mora: process.env.TEMPLATE_MORA,
-    suspension: process.env.TEMPLATE_SUSPENSION,
+    recordatorio: undefined,
+    vence_hoy: process.env.TEMPLATE_RECORDATORIO,
+    suspension: undefined,
   };
-  const enviados = { recordatorio: 0, mora: 0, suspension: 0 };
+  const enviados = { recordatorio: 0, vence_hoy: 0, suspension: 0 };
   for (const c of clientes) {
+    const pl = botones.plantillaParaAviso(c.tipo, process.env, templateMap[c.tipo]);
+    if (!pl.sid && c.tipo !== 'suspension') continue; // sin plantilla cargada: no se anota, sale cuando la carguen
     const { rowCount } = await pool.query(
       `INSERT INTO avisos_vencimiento (cliente_id, tipo, vencimiento) VALUES ($1, $2, $3)
        ON CONFLICT DO NOTHING`,
@@ -2880,9 +2887,10 @@ async function runAvisosVencimiento(soloTipo) {
     if (!rowCount) continue; // ya se le mandó este aviso por este vencimiento
     const nombre = c.nombre.split(' ')[0];
     // Con botones si la plantilla nueva ya está aprobada y cargada; si no, la vieja.
-    const pl = botones.plantillaParaAviso(c.tipo, process.env, templateMap[c.tipo]);
-    await enviarTemplate(c.telefono, pl.sid, { "1": nombre },
-      pl.conBotones ? botones.textoConBotones(c.tipo, { 1: nombre }) : textoParaTipo(c.tipo, nombre));
+    if (pl.sid) {
+      await enviarTemplate(c.telefono, pl.sid, { "1": nombre },
+        pl.conBotones ? botones.textoConBotones(c.tipo, { 1: nombre }) : textoParaTipo(c.tipo === 'vence_hoy' ? 'recordatorio' : c.tipo, nombre));
+    }
     if (c.tipo === 'suspension') {
       await pool.query(
         `INSERT INTO suspensiones_pendientes (cliente_id, cliente_nombre, telefono)
@@ -2924,7 +2932,7 @@ cron.schedule('*/15 * * * *', async () => {
     `);
     for (const s of rows) {
       await enviarWhatsApp(CONFIRMADOR,
-        `⚠️ ${s.cliente_nombre} lleva 10 días sin pagar. ¿Suspendo su servicio?\nRespondé SÍ o NO`);
+        `⚠️ ${s.cliente_nombre} tiene el mes vencido y no registramos su pago. ¿Suspendo su servicio?\nRespondé SÍ o NO`);
       await pool.query(
         `UPDATE suspensiones_pendientes SET notificado_cosaco = true, esperando_confirmacion = true WHERE id = $1`,
         [s.id]
@@ -4069,11 +4077,23 @@ app.get('/test-jobs', async (req, res) => {
   if (req.query.secret !== 'hockeyvivo') return res.status(403).json({ error: 'Acceso denegado' });
   if (!AGENTE_ACTIVO) return res.status(503).json({ error: 'Agente pausado (AGENT_ENABLED != true)' });
   const job = req.query.job;
-  if (!job) return res.status(400).json({ error: 'job requerido: recordatorio, mora, suspension, cumpleanos, informe' });
+  if (!job) return res.status(400).json({ error: 'job requerido: recordatorio, vence_hoy, suspension, botones-<tipo>, cumpleanos, informe' });
   try {
-    if (['recordatorio', 'mora', 'suspension'].includes(job)) {
+    if (['recordatorio', 'vence_hoy', 'suspension'].includes(job)) {
       const enviados = await runAvisosVencimiento(job);
       return res.json({ ok: true, job, enviados });
+    }
+    // PRUEBA de una plantilla con botones, SOLO a Cosaco. Ej: job=botones-vence_hoy
+    if (job.startsWith('botones-')) {
+      const tipo = job.slice('botones-'.length);
+      const p = botones.PLANTILLAS[tipo];
+      if (!p) return res.status(400).json({ error: `Tipos: ${Object.keys(botones.PLANTILLAS).join(', ')}` });
+      const sid = process.env[p.env];
+      if (!sid) return res.status(400).json({ error: `Falta la variable ${p.env}` });
+      const vars = { "1": req.query.nombre || 'Cosaco' };
+      if (p.texto.includes('{{2}}')) vars["2"] = fechaCorta(hoyISOart());
+      await enviarTemplate(AUDITOR, sid, vars, botones.textoConBotones(tipo, vars));
+      return res.json({ ok: true, job, enviado_a: 'Cosaco (solo prueba)', sid });
     }
     // PRUEBA: manda la plantilla SOLO a Cosaco, sin tocar a ningún cliente.
     // Ej: /test-jobs?secret=hockeyvivo&job=test-recordatorio  (o &nombre=Sofía)

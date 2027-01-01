@@ -24,16 +24,18 @@ test('días desde el vencimiento', () => {
 });
 
 test('qué aviso toca según los días', () => {
-  assert.strictEqual(avisoQueCorresponde(-2, 'Vigente'), null);
+  assert.strictEqual(avisoQueCorresponde(-4, 'Vigente'), null);
+  assert.strictEqual(avisoQueCorresponde(-3, 'Vigente'), 'recordatorio');
   assert.strictEqual(avisoQueCorresponde(-1, 'Vigente'), 'recordatorio');
-  assert.strictEqual(avisoQueCorresponde(0, 'Vigente'), 'recordatorio');
+  assert.strictEqual(avisoQueCorresponde(-3, 'Vencido'), null);
+  assert.strictEqual(avisoQueCorresponde(0, 'Vigente'), 'vence_hoy');
+  assert.strictEqual(avisoQueCorresponde(0, 'Vencido'), 'vence_hoy');
   assert.strictEqual(avisoQueCorresponde(2, 'Vencido'), null);
-  assert.strictEqual(avisoQueCorresponde(4, 'Vencido'), 'mora');
-  assert.strictEqual(avisoQueCorresponde(6, 'Vencido'), 'mora');
-  assert.strictEqual(avisoQueCorresponde(10, 'Vencido'), 'suspension');
-  assert.strictEqual(avisoQueCorresponde(12, 'Vencido'), 'suspension');
-  assert.strictEqual(avisoQueCorresponde(13, 'Vencido'), null);
-  assert.strictEqual(avisoQueCorresponde(10, 'Suspendido'), null);
+  assert.strictEqual(avisoQueCorresponde(4, 'Vencido'), null);
+  assert.strictEqual(avisoQueCorresponde(5, 'Vencido'), 'suspension');
+  assert.strictEqual(avisoQueCorresponde(7, 'Vencido'), 'suspension');
+  assert.strictEqual(avisoQueCorresponde(8, 'Vencido'), null);
+  assert.strictEqual(avisoQueCorresponde(5, 'Suspendido'), null);
 });
 
 test('hoy en Argentina, no en UTC', () => {
