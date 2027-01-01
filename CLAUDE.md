@@ -47,6 +47,20 @@ dueño). Es hoy el **operador principal** del gimnasio.
    - M4 (Cosaco) "Pago Clara Marcoux 35000 efectivo" o lista por renglón ("... beca 50").
      El monto se registra TAL CUAL está escrito (la beca solo se anota).
 
+## Vencimientos: cobro por día (desde enero 2027)
+
+- Ya NO hay 3 fechas fijas (5, 15, 25). Cada jugadora vence a un mes del día que
+  arranca su período; la renovación arranca el día que paga (hora AR). Si ese día no
+  existe (29, 30, 31), vence el último día del mes. Lógica pura en `vencimientos.js`
+  (tests en `test/vencimientos.test.js`), misma regla que `backend/vencimientos.py`
+  del sistema.
+- Avisos: UN cron diario 10 h AR (`runAvisosVencimiento`) en vez de 9 crons por fecha.
+  Recordatorio el día antes (o el mismo día), mora a los 4–6 días, suspensión (SÍ/NO a
+  Cosaco) a los 10–12 días. Cada aviso sale una sola vez por vencimiento: tabla
+  `avisos_vencimiento (cliente_id, tipo, vencimiento)`, se anota ANTES de enviar.
+- Fechas "de hoy" siempre con `vencLib.hoyAR()`, nunca `toISOString()` (UTC: después
+  de las 21 h AR da el día siguiente).
+
 ## Lista de seguimiento (alumnos nuevos/reactivados que todavía no pagaron)
 
 - Cron 10 h AR lun–vie `revisarAsistenciasSeguimiento`: lee `GET /seguimiento` y

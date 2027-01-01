@@ -7,6 +7,7 @@ const nodeCron = require('node-cron');
 const crypto = require('crypto');
 const guards = require('./guards');
 const turnosLib = require('./turnos');
+const vencLib = require('./vencimientos');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -216,6 +217,13 @@ async function initDB() {
     CREATE TABLE IF NOT EXISTS seguimiento_reinicio (
       cliente_id INTEGER PRIMARY KEY,
       usado_en TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS avisos_vencimiento (
+      cliente_id INTEGER NOT NULL,
+      tipo VARCHAR(20) NOT NULL,
+      vencimiento DATE NOT NULL,
+      enviado_en TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (cliente_id, tipo, vencimiento)
     );
     CREATE TABLE IF NOT EXISTS estado_cliente (
       telefono VARCHAR(50) NOT NULL,
@@ -517,30 +525,20 @@ async function buscarClientePorTelefono(telefono) {
   }
 }
 
-function calcularFechaInicio(cliente) {
-  return (cliente.estado === 'Suspendido' || !cliente.fecha_vencimiento)
-    ? new Date().toISOString().split('T')[0]
-    : cliente.fecha_vencimiento;
+// Cobro por día (enero 2027): la renovación arranca el día que paga y vence a
+// un mes de ese día (paga el 1/1 → vence el 1/2; paga el 31/1 → vence el 28/2).
+// Antes se corría el vencimiento viejo un mes o se agrupaba al 5, 15 o 25.
+function calcularFechaInicio(_cliente) {
+  return vencLib.hoyAR();
 }
 
-function calcularFechaVencimiento(fecha_pago, fecha_vencimiento_actual) {
-  if (fecha_vencimiento_actual) {
-    const venc = new Date(fecha_vencimiento_actual + 'T12:00:00');
-    return new Date(venc.getFullYear(), venc.getMonth() + 1, venc.getDate()).toISOString().split('T')[0];
-  }
-  const fecha = new Date(fecha_pago + 'T12:00:00');
-  const dia = fecha.getDate();
-  let diaVenc, meses;
-  if (dia >= 6 && dia <= 15) { diaVenc = 15; meses = 1; }
-  else if (dia >= 16 && dia <= 25) { diaVenc = 25; meses = 1; }
-  else { diaVenc = 5; meses = dia >= 26 ? 2 : 1; }
-  return new Date(fecha.getFullYear(), fecha.getMonth() + meses, diaVenc).toISOString().split('T')[0];
+function calcularFechaVencimiento(fecha_inicio) {
+  return vencLib.sumarUnMes(fecha_inicio);
 }
 
-// Vencimiento = fecha de inicio + 1 mes (mismo criterio que calcularFechaVencimiento).
+// Vencimiento = fecha de inicio + 1 mes (último día del mes si no existe).
 function sumarUnMes(iso) {
-  const d = new Date(iso + 'T12:00:00');
-  return new Date(d.getFullYear(), d.getMonth() + 1, d.getDate()).toISOString().split('T')[0];
+  return vencLib.sumarUnMes(iso);
 }
 // ISO (yyyy-mm-dd) → dd/mm/yyyy para mostrarle a Cosaco.
 function fmtFechaAR(iso) {
@@ -1400,7 +1398,7 @@ async function escribirPago(pago, fechaInicio, fechaVenc, plan) {
   if (!GYM_TOKEN) await loginConReintentos(3, 3000);
   const hdrs = { Authorization: `Bearer ${GYM_TOKEN}`, 'Content-Type': 'application/json' };
   try {
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = vencLib.hoyAR();
     const r = await fetch(`${GYM_API}/pagos`, {
       method: 'POST', headers: hdrs,
       body: JSON.stringify({
@@ -1478,7 +1476,7 @@ async function manejarConfirmacionPago(mensajeUpper, pago, destino = CONFIRMADOR
     const enSeguimiento = clienteInfo.en_seguimiento === true || clienteInfo.estado === 'Suspendido';
     if (enSeguimiento) {
       const ultima = await ultimaAsistenciaISO(pago.cliente_id);
-      const propuesta = ultima || new Date().toISOString().split('T')[0];
+      const propuesta = ultima || vencLib.hoyAR();
       fechaInicioPagoPendiente.set(destino, { pago, plan: clienteInfo.plan, propuesta });
       await enviarWhatsApp(destino,
         `📅 Antes de registrar el pago de *${pago.cliente_nombre}*:\nSu fecha de inicio sería su *última asistencia*: ${fmtFechaAR(propuesta)}${ultima ? '' : ' (no tiene asistencias cargadas, usé hoy)'}.\n\n¿Confirmás esa fecha? Respondé *SÍ*, o mandame otra (ej: 20/08/2026).`);
@@ -1487,11 +1485,11 @@ async function manejarConfirmacionPago(mensajeUpper, pago, destino = CONFIRMADOR
 
     // Cliente normal (renovación): se registra con la lógica de siempre (hoy).
     const cliente = clienteInfo;
-    const hoy = new Date().toISOString().split('T')[0];
+    const inicioRenov = calcularFechaInicio(cliente);
     const registrado = await escribirPago(
       pago,
-      calcularFechaInicio(cliente),
-      calcularFechaVencimiento(hoy, cliente.fecha_vencimiento),
+      inicioRenov,
+      calcularFechaVencimiento(inicioRenov),
       cliente.plan
     );
 
@@ -2687,25 +2685,26 @@ async function procesarMensaje(mensaje, remitente, profileName = null) {
   }
 }
 
-async function clientesPorGrupo(diaGrupo, tipoJob) {
+// Cobro por día: lee todos los vencimientos y decide qué aviso le toca hoy a
+// cada una (ver vencimientos.js). `soloTipo` limita a un tipo (para /test-jobs).
+async function clientesConAvisoHoy(soloTipo) {
   try {
     const r = await fetch(`${GYM_API}/vencimientos`, { headers: { Authorization: `Bearer ${GYM_TOKEN}` } });
     const data = await r.json();
-    const clientes = Array.isArray(data) ? data : (data[`dia${diaGrupo}`] || []);
-    const hoy = new Date();
-    return clientes.filter(c => {
-      if (!c.vencimiento) return false;
-      const venc = new Date(c.vencimiento + 'T12:00:00');
-      const dias = Math.floor((hoy - venc) / 86400000);
-      c.dias_vencido = dias;
-      if (venc.getDate() !== diaGrupo) return false;
-      if (tipoJob === 'recordatorio') return c.estado === 'Vigente' && dias >= -1 && dias <= 0;
-      if (tipoJob === 'mora') return dias >= 4 && dias <= 6;
-      if (tipoJob === 'suspension') return dias >= 9 && dias <= 11;
-      return false;
-    });
+    const lista = Array.isArray(data) ? data
+      : (data.clientes || [...(data.dia5 || []), ...(data.dia15 || []), ...(data.dia25 || [])]);
+    const hoy = vencLib.hoyAR();
+    const out = [];
+    for (const c of lista) {
+      if (!c.vencimiento || !c.telefono) continue;
+      const dias = vencLib.diasDesdeVencimiento(hoy, c.vencimiento);
+      const tipo = vencLib.avisoQueCorresponde(dias, c.estado);
+      if (!tipo || (soloTipo && tipo !== soloTipo)) continue;
+      out.push({ ...c, dias_vencido: dias, tipo });
+    }
+    return out;
   } catch (err) {
-    console.error('Error clientesPorGrupo:', err.message);
+    console.error('Error clientesConAvisoHoy:', err.message);
     return [];
   }
 }
@@ -2722,18 +2721,27 @@ function textoParaTipo(tipoJob, nombre) {
   return `Mensaje de Hockey Vivo para ${nombre}`;
 }
 
-async function runJob(diaGrupo, tipoJob) {
-  const clientes = await clientesPorGrupo(diaGrupo, tipoJob);
+// Control diario de vencimientos (reemplaza los 9 crons de las fechas 5/15/25).
+// Cada aviso sale una sola vez por vencimiento: se anota en avisos_vencimiento
+// ANTES de mandarlo, así un reinicio o una corrida doble no lo repite.
+async function runAvisosVencimiento(soloTipo) {
+  const clientes = await clientesConAvisoHoy(soloTipo);
   const templateMap = {
     recordatorio: process.env.TEMPLATE_RECORDATORIO,
     mora: process.env.TEMPLATE_MORA,
     suspension: process.env.TEMPLATE_SUSPENSION,
   };
+  const enviados = { recordatorio: 0, mora: 0, suspension: 0 };
   for (const c of clientes) {
+    const { rowCount } = await pool.query(
+      `INSERT INTO avisos_vencimiento (cliente_id, tipo, vencimiento) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [c.id, c.tipo, c.vencimiento]
+    );
+    if (!rowCount) continue; // ya se le mandó este aviso por este vencimiento
     const nombre = c.nombre.split(' ')[0];
-    const textoGuardar = textoParaTipo(tipoJob, nombre);
-    await enviarTemplate(c.telefono, templateMap[tipoJob], { "1": nombre }, textoGuardar);
-    if (tipoJob === 'suspension') {
+    await enviarTemplate(c.telefono, templateMap[c.tipo], { "1": nombre }, textoParaTipo(c.tipo, nombre));
+    if (c.tipo === 'suspension') {
       await pool.query(
         `INSERT INTO suspensiones_pendientes (cliente_id, cliente_nombre, telefono)
          VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
@@ -2741,8 +2749,10 @@ async function runJob(diaGrupo, tipoJob) {
       );
       console.log(`Suspensión pendiente guardada en DB: ${c.nombre}`);
     }
+    enviados[c.tipo]++;
   }
-  console.log(`Job ${tipoJob} grupo ${diaGrupo}: ${clientes.length} clientes`);
+  console.log(`Avisos de vencimiento: ${JSON.stringify(enviados)}`);
+  return enviados;
 }
 
 // ─── FIX CRÍTICO: refresco proactivo del token ───
@@ -2759,15 +2769,9 @@ cron.schedule('*/4 * * * *', () => {
   fetch(`${GYM_API}/`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
 });
 
-cron.schedule('0 13 4 * *',  () => runJob(5, 'recordatorio'));
-cron.schedule('0 13 14 * *', () => runJob(15, 'recordatorio'));
-cron.schedule('0 13 24 * *', () => runJob(25, 'recordatorio'));
-cron.schedule('0 13 9 * *',  () => runJob(5, 'mora'));
-cron.schedule('0 13 19 * *', () => runJob(15, 'mora'));
-cron.schedule('0 13 29 * *', () => runJob(25, 'mora'));
-cron.schedule('0 13 15 * *', () => runJob(5, 'suspension'));
-cron.schedule('0 13 25 * *', () => runJob(15, 'suspension'));
-cron.schedule('0 13 5 * *',  () => runJob(25, 'suspension'));
+// Cobro por día: un solo control diario a las 10 h AR (antes, 9 crons por fecha fija).
+cron.schedule('0 10 * * *', () => runAvisosVencimiento().catch(e => console.error('cron avisos venc:', e.message)),
+  { timezone: 'America/Argentina/Buenos_Aires' });
 
 cron.schedule('*/15 * * * *', async () => {
   try {
@@ -3842,10 +3846,8 @@ app.get('/test-jobs', async (req, res) => {
   if (!job) return res.status(400).json({ error: 'job requerido: recordatorio, mora, suspension, cumpleanos, informe' });
   try {
     if (['recordatorio', 'mora', 'suspension'].includes(job)) {
-      const dia = new Date().getDate();
-      const grupo = dia <= 10 ? 5 : dia <= 20 ? 15 : 25;
-      await runJob(grupo, job);
-      return res.json({ ok: true, job, grupo });
+      const enviados = await runAvisosVencimiento(job);
+      return res.json({ ok: true, job, enviados });
     }
     // PRUEBA: manda la plantilla SOLO a Cosaco, sin tocar a ningún cliente.
     // Ej: /test-jobs?secret=hockeyvivo&job=test-recordatorio  (o &nombre=Sofía)
