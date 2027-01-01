@@ -212,6 +212,15 @@ async function initDB() {
       clave VARCHAR(80) PRIMARY KEY,
       visto TIMESTAMPTZ DEFAULT NOW()
     );
+    -- Faltas de cada alumna mientras está en seguimiento (clase de prueba): puede
+    -- faltar una vez; a la segunda se le saca el turno. 'desde' separa cada vez
+    -- que entra a la lista (una reactivada empieza de cero).
+    CREATE TABLE IF NOT EXISTS seguimiento_faltas (
+      cliente_id INTEGER NOT NULL,
+      desde DATE NOT NULL,
+      fecha DATE NOT NULL,
+      PRIMARY KEY (cliente_id, desde, fecha)
+    );
     CREATE TABLE IF NOT EXISTS consulta_ausencia (
       telefono VARCHAR(50) PRIMARY KEY,
       cliente_id INTEGER NOT NULL,
@@ -1916,7 +1925,7 @@ async function manejarBoton(accion, remitente, mensaje, profileName) {
     }
     return true;
   }
-  if (accion === 'pago_luego') {
+  if (accion === 'pago_luego' || accion === 'pago_proxima') {
     await responderPromesaPago(remitente, cli, mensaje || botones.BOTONES.pago_luego);
     return true;
   }
@@ -1925,6 +1934,24 @@ async function manejarBoton(accion, remitente, mensaje, profileName) {
     // Sin consulta abierta (ya respondió antes): que lo vea una persona.
     await marcarParaResponder(remitente, quien, mensaje, `tocó "${botones.BOTONES[accion]}"`);
     await enviarWhatsApp(remitente, `¡Gracias${n1}! Le paso tu respuesta al equipo y te escriben por acá 🏑`, nombre);
+    return true;
+  }
+  if (accion === 'dejar_lugar') {
+    // Aviso de suspensión → "Dejar mi lugar libre". No se suspende sola: queda el
+    // SÍ/NO de suspensión para Cosaco (si no estaba ya pedido, se pide ahora).
+    if (cli && cli.id) {
+      const { rows: ya } = await pool.query(`SELECT 1 FROM suspensiones_pendientes WHERE cliente_id = $1`, [cli.id]);
+      if (!ya.length) {
+        await pool.query(
+          `INSERT INTO suspensiones_pendientes (cliente_id, cliente_nombre, telefono) VALUES ($1, $2, $3)`,
+          [cli.id, cli.nombre, remitente]);
+      }
+      await avisarEquipo(`🚪 ${quien} tocó "Dejar mi lugar libre" en el aviso de suspensión. Cuando te llegue el SÍ/NO para suspenderla, respondé SÍ para liberar su turno.`);
+    } else {
+      await marcarParaResponder(remitente, quien, mensaje, 'quiere dejar su lugar libre');
+    }
+    await enviarWhatsApp(remitente,
+      `Entendido${n1}. Le aviso al equipo para liberar tu lugar. Las puertas siempre están abiertas: cuando quieras volver, escribinos y te buscamos un horario 🏑`, nombre);
     return true;
   }
   if (accion === 'hablar' || accion === 'quiero_volver') {
@@ -3075,6 +3102,35 @@ async function preguntarSiMantieneTurno(a, fecha) {
   console.log(`[SEGUIMIENTO] ausente → consulta a ${a.nombre}`);
 }
 
+// Falta de una alumna en seguimiento (clase de prueba). Primera falta → se le
+// pregunta si mantiene el turno. Segunda → se le saca (el sistema la suspende y la
+// quita de todos los turnos), se le avisa y se le avisa a Cosaco.
+async function manejarFaltaSeguimiento(c, fecha, hdrs) {
+  const desde = c.desde || '1970-01-01';
+  await pool.query(
+    `INSERT INTO seguimiento_faltas (cliente_id, desde, fecha) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+    [c.id, desde, fecha]);
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS n FROM seguimiento_faltas WHERE cliente_id = $1 AND desde = $2`, [c.id, desde]);
+  if (botones.accionPorFalta(rows[0].n) === 'preguntar') return preguntarSiMantieneTurno(c, fecha);
+
+  const nombre1 = (c.nombre || '').split(' ')[0];
+  const r = await fetch(`${GYM_API}/clientes/${c.id}/suspender`, { method: 'DELETE', headers: hdrs });
+  if (!r.ok) {
+    await avisarCosaco(`⚠️ ${c.nombre} faltó por segunda vez en la prueba (${fechaCorta(fecha)}), pero no pude sacarle el turno (error ${r.status}). Revisalo a mano.`);
+    return;
+  }
+  await fetch(`${GYM_API}/clientes/${c.id}/seguimiento`, { method: 'DELETE', headers: hdrs }).catch(() => {});
+  await pool.query(`DELETE FROM consulta_ausencia WHERE telefono = $1`, [guards.normalizarWhatsApp(c.telefono)]).catch(() => {});
+  await pool.query(`DELETE FROM suspensiones_pendientes WHERE cliente_id = $1`, [c.id]).catch(() => {});
+  // Una sola línea (va como variable de la plantilla general).
+  const texto = `${nombre1}, vimos que faltaste otra vez al entrenamiento del ${fechaCorta(fecha)}. Como en la etapa de prueba se puede faltar una sola vez, liberamos tu turno para otra jugadora. Cuando quieras volver, escribinos y te buscamos un horario 🏑`;
+  await enviarTemplate(c.telefono, SID_AUSENCIA_GENERAL, { "1": texto }, texto, c.nombre);
+  logActividad('seguimiento_segunda_falta', c.nombre, null, c.telefono);
+  await avisarCosaco(`ℹ️ ${c.nombre} faltó por segunda vez en la prueba (${fechaCorta(fecha)}) → le saqué el turno y quedó fuera de la lista de seguimiento.`);
+  console.log(`[SEGUIMIENTO] segunda falta → turno liberado: ${c.nombre}`);
+}
+
 let _revisandoSeguimiento = false;
 async function revisarAsistenciasSeguimiento() {
   if (_revisandoSeguimiento) return;
@@ -3109,7 +3165,7 @@ async function revisarAsistenciasSeguimiento() {
           if (a.presente) {
             if (!avisoPresente) { await enviarMensajeSeguimiento(c, hdrs); avisoPresente = true; }
           } else {
-            await preguntarSiMantieneTurno(c, a.fecha);
+            await manejarFaltaSeguimiento(c, a.fecha, hdrs);
           }
         } catch (e) { console.error(`[SEGUIMIENTO] ${c.nombre}:`, e.message); }
       }
@@ -3166,7 +3222,7 @@ async function manejarRespuestaAusencia(remitente, mensaje) {
   // seguimiento con su conteo original (a las 3 semanas sin pagar, Cosaco decide).
   logActividad('seguimiento_mantiene_turno', c.cliente_nombre, null, remitente);
   await enviarWhatsApp(remitente,
-    `¡Genial, ${nombre1}! Te guardamos el turno 🏑 Recordá que para asegurar tu lugar el mes se abona por adelantado (alias hockeyvivo o efectivo). ¡Te esperamos!`,
+    `¡Genial, ${nombre1}! Te guardamos el turno 🏑 Recordá que en la etapa de prueba podés faltar una sola vez: si volvés a faltar, se libera el turno para otra jugadora. Para asegurar tu lugar, el mes se abona por adelantado (alias hockeyvivo o efectivo). ¡Te esperamos!`,
     c.cliente_nombre);
   await avisarCosaco(`ℹ️ ${c.cliente_nombre} faltó pero quiere mantener el turno. Sigue en seguimiento (sin reiniciar nada).`);
   return true;

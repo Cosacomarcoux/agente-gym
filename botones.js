@@ -22,6 +22,14 @@ const BOTONES = {
   mantener_turno: 'Mantener mi turno',
   dejar_turno: 'Dejarlo libre',
   quiero_volver: 'Quiero volver',
+  dejar_lugar: 'Dejar mi lugar libre',
+  pago_proxima: 'Pago la próxima clase',
+};
+// Otros títulos que se reconocen para el mismo botón (por si en Twilio quedó
+// escrito distinto, por ejemplo acortado para entrar en el límite de caracteres).
+const ALIAS = {
+  'pago proxima clase': 'pago_proxima',
+  'pago la proxima': 'pago_proxima',
 };
 
 // tipo → plantilla con botones. {{1}} = nombre; {{2}} = fecha (solo ausencia).
@@ -41,12 +49,12 @@ const PLANTILLAS = {
   suspension: {
     env: 'TEMPLATE_SUSPENSION_BOTONES',
     texto: 'Hola {{1}}! 👋 Tu mes en Hockey Vivo venció hace 5 días y todavía no nos figura el pago. Si no lo registramos, vamos a tener que suspender tu lugar en los turnos. Si ya pagaste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑',
-    botones: ['pague', 'pago_luego', 'hablar'],
+    botones: ['pague', 'pago_luego', 'dejar_lugar'],
   },
   seguimiento: {
     env: 'TEMPLATE_SEGUIMIENTO_BOTONES',
     texto: 'Hola {{1}}! 👋 ¿Cómo te fue en el entrenamiento? Para asegurar tu lugar, el mes se abona por adelantado: transferencia al alias hockeyvivo o efectivo en el gimnasio. Cuando lo hagas, tocá "Ya pagué" 🏑',
-    botones: ['pague', 'pago_luego', 'hablar'],
+    botones: ['pague', 'pago_proxima', 'hablar'],
   },
   ausencia: {
     env: 'TEMPLATE_AUSENCIA_BOTONES',
@@ -67,6 +75,7 @@ function accionDeBoton(buttonPayload, texto) {
   for (const [id, titulo] of Object.entries(BOTONES)) {
     if (sinAcentos(titulo) === t) return id;
   }
+  if (ALIAS[t]) return ALIAS[t];
   return null;
 }
 
@@ -79,6 +88,12 @@ function plantillaParaAviso(tipo, env, sidViejo) {
   return { sid: sidViejo, conBotones: false };
 }
 
+// Clase de prueba (lista de seguimiento): puede faltar UNA vez. A la primera
+// falta se le pregunta si quiere mantener el turno; a la segunda se le saca.
+function accionPorFalta(faltasEnSeguimiento) {
+  return faltasEnSeguimiento >= 2 ? 'quitar_turno' : 'preguntar';
+}
+
 // Texto que ve la jugadora (para guardarlo en el panel), con los botones al final.
 function textoConBotones(tipo, vars) {
   const p = PLANTILLAS[tipo];
@@ -88,4 +103,4 @@ function textoConBotones(tipo, vars) {
   return `${t} [${p.botones.map(id => BOTONES[id]).join(' | ')}]`;
 }
 
-module.exports = { BOTONES, PLANTILLAS, accionDeBoton, plantillaParaAviso, textoConBotones };
+module.exports = { BOTONES, PLANTILLAS, accionDeBoton, plantillaParaAviso, textoConBotones, accionPorFalta };

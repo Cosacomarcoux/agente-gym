@@ -50,7 +50,7 @@ Ejemplo de las variables: {{1}} = Clara
 Botones:
 - Ya pagué (pague)
 - Pago en unos días (pago_luego)
-- Hablar con el profe (hablar)
+- Dejar mi lugar libre (dejar_lugar)
 
 ## Alumna nueva que vino a entrenar
 
@@ -65,7 +65,7 @@ Ejemplo de las variables: {{1}} = Clara
 
 Botones:
 - Ya pagué (pague)
-- Pago en unos días (pago_luego)
+- Pago la próxima clase (pago_proxima)
 - Hablar con el profe (hablar)
 
 ## Alumna nueva que faltó
@@ -82,6 +82,10 @@ Ejemplo de las variables: {{1}} = Clara, {{2}} = 05/01
 Botones:
 - Mantener mi turno (mantener_turno)
 - Dejarlo libre (dejar_turno)
+
+## Nota sobre "Pago la próxima clase"
+
+Tiene 21 caracteres y la guía de Twilio habla de 20 como máximo. Si Twilio o Meta la rechazan, usá "Pago próxima clase": el bot reconoce los dos.
 
 ## Si falta alguna
 
