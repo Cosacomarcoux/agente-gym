@@ -71,7 +71,10 @@ dueño). Es hoy el **operador principal** del gimnasio.
   - Presente → plantilla de seguimiento (con el cobro).
   - Ausente → "¿querés mantener tu turno?" (tabla `consulta_ausencia`). "No" → suspender
     (el sistema la saca de todos los turnos) y avisarle. "Sí" → solo se le guarda el turno;
-    NO se reinicia nada (sigue su conteo original de 3 semanas).
+    NO se reinicia nada (sigue su conteo original de 3 semanas). En la prueba se puede
+    faltar UNA vez: a la segunda falta (tabla `seguimiento_faltas`, por `desde`) se le
+    saca el turno sin preguntar (`manejarFaltaSeguimiento`), se le avisa por la
+    plantilla general y se le avisa a Cosaco.
 - Mismo cron (10 h, antes) `suspenderSeguimientoVencido`: NADIE sale de seguimiento por días.
   Con más de 3 semanas (21 días) sin pagar → SÍ/NO a Cosaco; si dice NO, se re-pregunta
   a los 7 días (tabla `seguimiento_aviso_susp`).
