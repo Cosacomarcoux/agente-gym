@@ -27,6 +27,8 @@ test('reconoce el botón por el título si no vino el id', () => {
   assert.strictEqual(accionDeBoton('', 'ya pague'), 'pague');
   assert.strictEqual(accionDeBoton(null, 'Hablar con el profe'), 'hablar');
   assert.strictEqual(accionDeBoton(null, 'Dejarlo libre'), 'dejar_turno');
+  assert.strictEqual(accionDeBoton(undefined, 'Dejar mi lugar libre'), 'dejar_lugar');
+  assert.strictEqual(accionDeBoton('otro_id_cualquiera', 'Dejar mi lugar libre'), 'dejar_lugar');
 });
 
 test('un mensaje escrito a mano no es un botón', () => {

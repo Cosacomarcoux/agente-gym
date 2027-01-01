@@ -22,6 +22,7 @@ const BOTONES = {
   mantener_turno: 'Mantener mi turno',
   dejar_turno: 'Dejarlo libre',
   quiero_volver: 'Quiero volver',
+  dejar_lugar: 'Dejar mi lugar libre',
 };
 
 // tipo → plantilla con botones. {{1}} = nombre; {{2}} = fecha (solo ausencia).
@@ -41,7 +42,7 @@ const PLANTILLAS = {
   suspension: {
     env: 'TEMPLATE_SUSPENSION_BOTONES',
     texto: 'Hola {{1}}! 👋 Tu mes en Hockey Vivo venció hace 5 días y todavía no nos figura el pago. Si no lo registramos, vamos a tener que suspender tu lugar en los turnos. Si ya pagaste, tocá "Ya pagué". Si necesitás unos días o querés hablarlo, avisanos con un toque 🏑',
-    botones: ['pague', 'pago_luego', 'hablar'],
+    botones: ['pague', 'pago_luego', 'dejar_lugar'],
   },
   seguimiento: {
     env: 'TEMPLATE_SEGUIMIENTO_BOTONES',

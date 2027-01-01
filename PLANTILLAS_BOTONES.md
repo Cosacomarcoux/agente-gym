@@ -50,7 +50,7 @@ Ejemplo de las variables: {{1}} = Clara
 Botones:
 - Ya pagué (pague)
 - Pago en unos días (pago_luego)
-- Hablar con el profe (hablar)
+- Dejar mi lugar libre (dejar_lugar)
 
 ## Alumna nueva que vino a entrenar
 

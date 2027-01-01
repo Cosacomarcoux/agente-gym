@@ -1927,6 +1927,24 @@ async function manejarBoton(accion, remitente, mensaje, profileName) {
     await enviarWhatsApp(remitente, `¡Gracias${n1}! Le paso tu respuesta al equipo y te escriben por acá 🏑`, nombre);
     return true;
   }
+  if (accion === 'dejar_lugar') {
+    // Aviso de suspensión → "Dejar mi lugar libre". No se suspende sola: queda el
+    // SÍ/NO de suspensión para Cosaco (si no estaba ya pedido, se pide ahora).
+    if (cli && cli.id) {
+      const { rows: ya } = await pool.query(`SELECT 1 FROM suspensiones_pendientes WHERE cliente_id = $1`, [cli.id]);
+      if (!ya.length) {
+        await pool.query(
+          `INSERT INTO suspensiones_pendientes (cliente_id, cliente_nombre, telefono) VALUES ($1, $2, $3)`,
+          [cli.id, cli.nombre, remitente]);
+      }
+      await avisarEquipo(`🚪 ${quien} tocó "Dejar mi lugar libre" en el aviso de suspensión. Cuando te llegue el SÍ/NO para suspenderla, respondé SÍ para liberar su turno.`);
+    } else {
+      await marcarParaResponder(remitente, quien, mensaje, 'quiere dejar su lugar libre');
+    }
+    await enviarWhatsApp(remitente,
+      `Entendido${n1}. Le aviso al equipo para liberar tu lugar. Las puertas siempre están abiertas: cuando quieras volver, escribinos y te buscamos un horario 🏑`, nombre);
+    return true;
+  }
   if (accion === 'hablar' || accion === 'quiero_volver') {
     await marcarParaResponder(remitente, quien, mensaje, accion === 'hablar' ? 'pidió hablar con el profe' : 'quiere volver');
     await enviarWhatsApp(remitente, accion === 'hablar'
