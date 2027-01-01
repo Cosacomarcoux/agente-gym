@@ -13,7 +13,7 @@ test('las plantillas no empiezan ni terminan con una variable y usan botones exi
     assert.ok(!/\}\}\s*\{\{/.test(p.texto), tipo);
     assert.ok(p.botones.length >= 1 && p.botones.length <= 3, tipo);
     for (const b of p.botones) assert.ok(BOTONES[b], `${tipo}: ${b}`);
-    assert.match(p.env, /^TEMPLATE_[A-Z]+_BOTONES$/);
+    assert.match(p.env, /^TEMPLATE_[A-Z_]+_BOTONES$/);
   }
 });
 
@@ -37,9 +37,9 @@ test('un mensaje escrito a mano no es un botón', () => {
 });
 
 test('usa la plantilla con botones solo si su SID está cargado', () => {
-  assert.deepStrictEqual(plantillaParaAviso('mora', { TEMPLATE_MORA_BOTONES: 'HXnuevo' }, 'HXviejo'), { sid: 'HXnuevo', conBotones: true });
-  assert.deepStrictEqual(plantillaParaAviso('mora', {}, 'HXviejo'), { sid: 'HXviejo', conBotones: false });
-  assert.deepStrictEqual(plantillaParaAviso('cumpleanos', { TEMPLATE_MORA_BOTONES: 'x' }, 'HXc'), { sid: 'HXc', conBotones: false });
+  assert.deepStrictEqual(plantillaParaAviso('vence_hoy', { TEMPLATE_VENCE_HOY_BOTONES: 'HXnuevo' }, 'HXviejo'), { sid: 'HXnuevo', conBotones: true });
+  assert.deepStrictEqual(plantillaParaAviso('vence_hoy', {}, 'HXviejo'), { sid: 'HXviejo', conBotones: false });
+  assert.deepStrictEqual(plantillaParaAviso('cumpleanos', { TEMPLATE_VENCE_HOY_BOTONES: 'x' }, 'HXc'), { sid: 'HXc', conBotones: false });
 });
 
 test('texto para el panel con variables y botones', () => {

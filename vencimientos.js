@@ -27,17 +27,18 @@ function diasDesdeVencimiento(hoyISO, vencISO) {
   return Math.round((a - b) / 86400000);
 }
 
-// Qué aviso le toca hoy. Mismos tiempos que con las 3 fechas, pero cualquier día:
-//   recordatorio: el día antes de vencer (o el mismo día si el control no corrió)
-//   mora: 4 a 6 días vencida
-//   suspensión (pregunta a Cosaco): 10 a 12 días vencida
+// Qué aviso le toca hoy (pedido de Cosaco, enero 2027):
+//   recordatorio: 3 días antes de vencer (hasta 1 día antes si el control no corrió)
+//   vence_hoy: el día del vencimiento
+//   suspension: a los 5 días vencida (hasta 7), avisa que se va a suspender y le
+//     pregunta SÍ/NO a Cosaco
 // Cada aviso sale UNA vez por vencimiento (lo controla la tabla avisos_vencimiento),
 // así la ventana de días solo sirve para no perderlo si un día el bot estuvo caído.
 function avisoQueCorresponde(dias, estado) {
   if (estado === 'Suspendido') return null;
-  if (dias >= -1 && dias <= 0) return estado === 'Vigente' ? 'recordatorio' : null;
-  if (dias >= 4 && dias <= 6) return 'mora';
-  if (dias >= 10 && dias <= 12) return 'suspension';
+  if (dias >= -3 && dias <= -1) return estado === 'Vigente' ? 'recordatorio' : null;
+  if (dias === 0) return 'vence_hoy';
+  if (dias >= 5 && dias <= 7) return 'suspension';
   return null;
 }
 

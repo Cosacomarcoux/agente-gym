@@ -55,8 +55,10 @@ dueño). Es hoy el **operador principal** del gimnasio.
   (tests en `test/vencimientos.test.js`), misma regla que `backend/vencimientos.py`
   del sistema.
 - Avisos: UN cron diario 10 h AR (`runAvisosVencimiento`) en vez de 9 crons por fecha.
-  Recordatorio el día antes (o el mismo día), mora a los 4–6 días, suspensión (SÍ/NO a
-  Cosaco) a los 10–12 días. Cada aviso sale una sola vez por vencimiento: tabla
+  Recordatorio 3 días antes (`recordatorio`), aviso el día del vencimiento (`vence_hoy`)
+  y a los 5 días aviso de que se va a suspender + SÍ/NO a Cosaco (`suspension`). Ya no
+  hay aviso de mora aparte. Sin plantilla de botones cargada, `vence_hoy` usa la vieja
+  del recordatorio y los otros dos no le escriben a la jugadora. Cada aviso sale una sola vez por vencimiento: tabla
   `avisos_vencimiento (cliente_id, tipo, vencimiento)`, se anota ANTES de enviar.
 - Fechas "de hoy" siempre con `vencLib.hoyAR()`, nunca `toISOString()` (UTC: después
   de las 21 h AR da el día siguiente).
@@ -107,7 +109,7 @@ dueño). Es hoy el **operador principal** del gimnasio.
   SÍ/NO, baja, promesa de pago. El modo secretario de Cosaco sigue con IA.
 - `IA_RESPONDE_CLIENTES=true` vuelve al modo anterior (la IA les contesta).
 - **Avisos con botones** (`botones.js`, tests en `test/botones.test.js`): recordatorio,
-  mora, suspensión, seguimiento y ausencia usan plantillas quick-reply si su SID está en
+  vence_hoy, suspensión, seguimiento y ausencia usan plantillas quick-reply si su SID está en
   `TEMPLATE_*_BOTONES`; si no, la plantilla vieja. El botón llega como `ButtonPayload`
   (id) y se maneja en `manejarBoton` antes que todo. Textos para crearlas en Twilio:
   `PLANTILLAS_BOTONES.md` (si cambiás un texto en botones.js, regenerá ese archivo y
