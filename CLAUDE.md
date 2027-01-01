@@ -94,6 +94,25 @@ dueño). Es hoy el **operador principal** del gimnasio.
 - **Mensajes de Cosaco a un cliente** (`enviar_mensaje_cliente` tipo `general`):
   van como TEXTO LIBRE, no como template (el template fijo pisaba el mensaje real).
 
+## Quién les responde a las jugadoras (desde enero 2027)
+
+- La IA YA NO conversa sola con las jugadoras (las clientas no le contestaban al saber
+  que era un bot y lo que explicaban se interpretaba mal). Lo que escriben a mano queda
+  **"para responder"** en el panel (tabla `atencion_pendiente`) con una **respuesta
+  sugerida** por la IA (`generarBorrador`, sin tools), y se avisa al equipo con
+  `avisarEquipo()` (máx. 1 aviso cada 30 min por conversación). La persona la revisa y
+  la manda; al enviar desde el panel sale de "para responder". "Gracias"/"ok" no se
+  marcan (`guards.esSoloAgradecimiento`).
+- Siguen solos (determinísticos): pagos (4 modelos), inscripción desde /cupos, ausencia
+  SÍ/NO, baja, promesa de pago. El modo secretario de Cosaco sigue con IA.
+- `IA_RESPONDE_CLIENTES=true` vuelve al modo anterior (la IA les contesta).
+- **Avisos con botones** (`botones.js`, tests en `test/botones.test.js`): recordatorio,
+  mora, suspensión, seguimiento y ausencia usan plantillas quick-reply si su SID está en
+  `TEMPLATE_*_BOTONES`; si no, la plantilla vieja. El botón llega como `ButtonPayload`
+  (id) y se maneja en `manejarBoton` antes que todo. Textos para crearlas en Twilio:
+  `PLANTILLAS_BOTONES.md` (si cambiás un texto en botones.js, regenerá ese archivo y
+  hay que volver a aprobar la plantilla en Meta).
+
 ## Panel de conversaciones (`/panel`)
 
 Bandeja tipo WhatsApp servida como template string dentro de `index.js`.
@@ -108,7 +127,8 @@ validación anti-SSRF: solo hosts twilio.com).
 
 `ANTHROPIC_API_KEY`, `TWILIO_*`, `DATABASE_URL`, `GYM_USER`/`GYM_PASS`,
 `COSACO_WHATSAPP`, `BOT_ESCRITURA` (borrar/=1 para que el bot opere),
-`TEMPLATE_*` (SIDs de plantillas de WhatsApp aprobadas).
+`TEMPLATE_*` (SIDs de plantillas de WhatsApp aprobadas; `TEMPLATE_*_BOTONES` las de
+botones), `IA_RESPONDE_CLIENTES` (solo para volver a que la IA les conteste).
 
 ## Antes de deployar
 

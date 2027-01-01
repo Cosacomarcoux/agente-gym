@@ -1,0 +1,51 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { BOTONES, PLANTILLAS, accionDeBoton, plantillaParaAviso, textoConBotones } = require('../botones');
+
+test('los botones cumplen el límite de 20 caracteres de WhatsApp', () => {
+  for (const t of Object.values(BOTONES)) assert.ok(t.length <= 20, t);
+});
+
+test('las plantillas no empiezan ni terminan con una variable y usan botones existentes', () => {
+  for (const [tipo, p] of Object.entries(PLANTILLAS)) {
+    assert.ok(!/^\{\{/.test(p.texto), tipo);
+    assert.ok(!/\}\}$/.test(p.texto.trim()), tipo);
+    assert.ok(!/\}\}\s*\{\{/.test(p.texto), tipo);
+    assert.ok(p.botones.length >= 1 && p.botones.length <= 3, tipo);
+    for (const b of p.botones) assert.ok(BOTONES[b], `${tipo}: ${b}`);
+    assert.match(p.env, /^TEMPLATE_[A-Z]+_BOTONES$/);
+  }
+});
+
+test('reconoce el botón por el id', () => {
+  assert.strictEqual(accionDeBoton('pague', 'lo que sea'), 'pague');
+  assert.strictEqual(accionDeBoton('MANTENER_TURNO', ''), 'mantener_turno');
+});
+
+test('reconoce el botón por el título si no vino el id', () => {
+  assert.strictEqual(accionDeBoton(undefined, 'Ya pagué'), 'pague');
+  assert.strictEqual(accionDeBoton('', 'ya pague'), 'pague');
+  assert.strictEqual(accionDeBoton(null, 'Hablar con el profe'), 'hablar');
+  assert.strictEqual(accionDeBoton(null, 'Dejarlo libre'), 'dejar_turno');
+});
+
+test('un mensaje escrito a mano no es un botón', () => {
+  assert.strictEqual(accionDeBoton(undefined, 'ya pagué 35000 transferencia'), null);
+  assert.strictEqual(accionDeBoton(undefined, 'hola, quería consultar'), null);
+  assert.strictEqual(accionDeBoton('otra_cosa', ''), null);
+  assert.strictEqual(accionDeBoton(undefined, ''), null);
+});
+
+test('usa la plantilla con botones solo si su SID está cargado', () => {
+  assert.deepStrictEqual(plantillaParaAviso('mora', { TEMPLATE_MORA_BOTONES: 'HXnuevo' }, 'HXviejo'), { sid: 'HXnuevo', conBotones: true });
+  assert.deepStrictEqual(plantillaParaAviso('mora', {}, 'HXviejo'), { sid: 'HXviejo', conBotones: false });
+  assert.deepStrictEqual(plantillaParaAviso('cumpleanos', { TEMPLATE_MORA_BOTONES: 'x' }, 'HXc'), { sid: 'HXc', conBotones: false });
+});
+
+test('texto para el panel con variables y botones', () => {
+  const t = textoConBotones('ausencia', { 1: 'Clara', 2: '05/01' });
+  assert.match(t, /Hola Clara!/);
+  assert.match(t, /del 05\/01\./);
+  assert.match(t, /\[Mantener mi turno \| Dejarlo libre\]$/);
+  assert.strictEqual(textoConBotones('nada', {}), null);
+});
