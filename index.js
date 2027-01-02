@@ -9,6 +9,7 @@ const guards = require('./guards');
 const turnosLib = require('./turnos');
 const vencLib = require('./vencimientos');
 const botones = require('./botones');
+const contextoLib = require('./contexto');
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -359,7 +360,7 @@ async function montoSugeridoDe(cliente) {
       c = await r.json();
     }
     if (c.beca) return null;
-    const monto = Number(c.costo) || PLAN_MONTO[c.plan] || null;
+    const monto = Number(c.costo) || contextoLib.precioDe((await datosGimnasio()).precios, c.plan) || PLAN_MONTO[c.plan] || null;
     return monto ? { monto, planTexto: PLAN_TEXTO[c.plan] || null } : null;
   } catch { return null; }
 }
@@ -611,18 +612,16 @@ Nunca confirmar un turno sin haber llamado gestionar_turnos_cliente Y recibido o
 - Si la herramienta devuelve ok:true → recién ahí confirmá, mostrando día y horario.
 - Si devuelve ok:false, error o requiere_autorizacion → NO digas que quedó asignado. Decí "lo estamos gestionando, en breve te confirmamos" y llamá notificar_cosaco con el motivo.
 - Si es una persona NUEVA (no está en el sistema) que pide turnos, usá registrar_cliente_y_asignar_turno, NO gestionar_turnos_cliente. Nunca confirmes una inscripción sin que esa herramienta haya devuelto ok:true.
-- Si la persona YA ESTÁ REGISTRADA (la encontrás por su teléfono/nombre) y te reenvía una inscripción o pide turnos nuevos: NO la registres de nuevo (evitá duplicar la ficha). Fijate la disponibilidad de lo que pide y preguntale qué quiere hacer: (a) CAMBIAR su turno actual por el nuevo, o (b) SUMAR un segundo día y pasar al plan de 2 veces por semana. Pasale los precios (1 vez $35.000 · 2 veces $42.000). Cuando elija, usá gestionar_turnos_cliente para el cambio y avisá a Cosaco con notificar_cosaco.
+- Si la persona YA ESTÁ REGISTRADA (la encontrás por su teléfono/nombre) y te reenvía una inscripción o pide turnos nuevos: NO la registres de nuevo (evitá duplicar la ficha). Fijate la disponibilidad de lo que pide y preguntale qué quiere hacer: (a) CAMBIAR su turno actual por el nuevo, o (b) SUMAR un día y pasar al plan siguiente. Pasale los precios de los DATOS DEL GIMNASIO. Cuando elija, usá gestionar_turnos_cliente para el cambio y avisá a Cosaco con notificar_cosaco.
 
 LÍMITE DE TURNOS:
-- El plan de 2 veces por semana es el máximo que se ofrece. NUNCA ofrezcas ni sugieras el plan de 3 veces por tu cuenta.
-- El plan de 3 veces por semana NO está disponible: "los cupos del plan de 3 veces por semana ya están completos". Solo se habilita con autorización especial de Cosaco (el sistema lo maneja) y cuesta $49.000.
-- Si un alumno con 2 turnos pide un 3ro: decile que los cupos de 3x están completos y que podés pedir una autorización especial a Cosaco, o que puede cambiar uno de sus turnos actuales. Si insiste en el 3ro, el sistema consulta a Cosaco automáticamente.
+- Ofrecé SOLO los planes que dicen los DATOS DEL GIMNASIO. Si un plan no figura ahí, no lo ofrezcas ni lo sugieras.
+- Si alguien pide más turnos que el plan más grande que se ofrece: puede cambiar uno de sus turnos, o se le pide autorización a Cosaco (el sistema lo consulta solo cuando hace falta).
 - Si tiene 3 turnos y pide otro, siempre preguntarle cuál quiere cambiar, nunca agregar.
 
 INFORMACIÓN:
 - Dirección: Moreno (N) 55 entre Andes y Rivadavia, Santiago del Estero
-- Horarios: Lun/Mié/Vie 18:30-21hs | Mar/Jue 16-21hs
-- Planes que se ofrecen: 1 vez por semana $35.000 | 2 veces por semana $42.000. (El de 3 veces NO se ofrece: cupos completos.)
+- Días, horarios, lugares libres, planes y precios: los que dicen los DATOS DEL GIMNASIO al final (salen del sistema en el momento). No uses otros.
 - Métodos de pago: transferencia al alias *hockeyvivo* o efectivo en el gimnasio. Primera clase GRATIS.
 - Requisitos: palo, botines, agua
 - Cupos: https://hockeyvivo.up.railway.app/cupos
@@ -979,7 +978,8 @@ async function ejecutarTool(nombre, input, remitente) {
         const turnosActuales = (cliData.turnos || []).length;
         const turnosPost = turnosActuales - quitarIds.length + agregarIds.length;
         const evaluacion = turnosLib.evaluarCantidadTurnos({
-          actuales: turnosActuales, quitar: quitarIds.length, agregar: agregarIds.length });
+          actuales: turnosActuales, quitar: quitarIds.length, agregar: agregarIds.length,
+          maxSinAutorizacion: (await datosGimnasio()).maxSinAutorizacion });
 
         if (evaluacion === 'limite') {
           return { ok: false, limite: true, mensaje: `${cliData.nombre} ya tiene ${turnosActuales} turnos. Preguntale cuál quiere cambiar.` };
@@ -1883,7 +1883,35 @@ const PROMPT_BORRADOR = `Ayudás al equipo de Hockey Vivo (gimnasio de hockey en
 - NO confirmes pagos, turnos, inscripciones ni bajas: eso lo hace la persona en el sistema. Podés decir que lo revisás y le confirmás.
 - Si no sabés un dato, no lo inventes: escribí [completar] en ese lugar.
 - Devolvé SOLO el texto del mensaje, sin comillas ni explicaciones.
-Datos del gimnasio: Moreno (N) 55 entre Andes y Rivadavia. Horarios: Lun/Mié/Vie 18:30-21 h, Mar/Jue 16-21 h. Planes: 1 vez por semana $35.000, 2 veces $42.000 (el de 3 veces no se ofrece). Pago: transferencia al alias hockeyvivo o efectivo en el gimnasio. Primera clase gratis. Traer palo, botines y agua. Cupos: https://hockeyvivo.up.railway.app/cupos`;
+Datos fijos: dirección Moreno (N) 55 entre Andes y Rivadavia. Pago: transferencia al alias hockeyvivo o efectivo en el gimnasio. Primera clase gratis. Traer palo, botines y agua. Cupos: https://hockeyvivo.up.railway.app/cupos
+Días, horarios, lugares libres, planes y precios: usá SOLO los DATOS DEL GIMNASIO que vienen con cada pedido (salen del sistema en el momento).`;
+
+// Precios y turnos del sistema para la IA (caché de 10 min: no pega a la API en
+// cada mensaje). Si el sistema no responde, se usa lo último que se leyó.
+let _datosGym = null, _datosGymEn = 0;
+async function datosGimnasio() {
+  if (_datosGym && Date.now() - _datosGymEn < 10 * 60000) return _datosGym;
+  try {
+    if (!GYM_TOKEN) await loginConReintentos(3, 3000);
+    const hdrs = { Authorization: `Bearer ${GYM_TOKEN}` };
+    const [rp, rt] = await Promise.all([
+      fetch(`${GYM_API}/config/precios`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+      fetch(`${GYM_API}/turnos`, { headers: hdrs, signal: AbortSignal.timeout(15000) }),
+    ]);
+    const precios = rp.ok ? await rp.json() : (_datosGym && _datosGym.precios) || null;
+    const turnos = rt.ok ? await rt.json() : (_datosGym && _datosGym.turnos) || [];
+    _datosGym = {
+      precios, turnos,
+      texto: contextoLib.armarContexto(precios, turnos),
+      maxSinAutorizacion: contextoLib.planesOfrecidos(turnos).maxSinAutorizacion,
+    };
+    _datosGymEn = Date.now();
+  } catch (e) {
+    console.error('[DATOS GYM]', e.message);
+    if (!_datosGym) return { precios: null, turnos: [], texto: contextoLib.armarContexto(null, []), maxSinAutorizacion: 2 };
+  }
+  return _datosGym;
+}
 
 async function generarBorrador(remitente, cliente) {
   const { rows } = await pool.query(
@@ -1900,7 +1928,7 @@ async function generarBorrador(remitente, cliente) {
     model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5',
     max_tokens: 400,
     system: PROMPT_BORRADOR,
-    messages: [{ role: 'user', content: `${ficha}\nHoy es ${hoy}.\n\nÚltimos mensajes:\n${charla}\n\nEscribí la respuesta sugerida al último mensaje de la jugadora.` }],
+    messages: [{ role: 'user', content: `${ficha}\nHoy es ${hoy}.\n\nDATOS DEL GIMNASIO (del sistema, ahora):\n${(await datosGimnasio()).texto}\n\nÚltimos mensajes:\n${charla}\n\nEscribí la respuesta sugerida al último mensaje de la jugadora.` }],
   });
   const texto = (r.content.find(b => b.type === 'text')?.text || '').trim();
   if (!texto) return;
@@ -2795,6 +2823,7 @@ async function procesarMensaje(mensaje, remitente, profileName = null, buttonPay
       system += `\n\nCLIENTE IDENTIFICADO: Estás hablando con ${clienteIdentificado.nombre} (plan ${clienteIdentificado.plan}, estado ${clienteIdentificado.estado}, vencimiento ${clienteIdentificado.fecha_vencimiento}). Usá su nombre directamente.`;
     }
     system += `\n\nFECHA ACTUAL: ${fechaHoy} (${fechaISO})`;
+    system += `\n\nDATOS DEL GIMNASIO (del sistema, ahora):\n${(await datosGimnasio()).texto}`;
 
     let derivado = false; // si la IA derivó a Cosaco, NO le respondemos al cliente
     while (true) {

@@ -80,3 +80,9 @@ test('clienteApiTurnos: distingue lleno, ya asignado y ok', async () => {
   assert.strictEqual(llamadas[0], 'POST http://gym/turnos/1/asignar/7');
   assert.strictEqual(llamadas[3], 'DELETE http://gym/turnos/3/quitar/7');
 });
+
+test('evaluarCantidadTurnos: en enero el 3er día no pide autorización', () => {
+  assert.strictEqual(evaluarCantidadTurnos({ actuales: 2, agregar: 1, maxSinAutorizacion: 3 }), 'ok');
+  assert.strictEqual(evaluarCantidadTurnos({ actuales: 1, agregar: 3, maxSinAutorizacion: 3 }), 'autorizacion');
+  assert.strictEqual(evaluarCantidadTurnos({ actuales: 3, agregar: 1, maxSinAutorizacion: 3 }), 'limite');
+});
