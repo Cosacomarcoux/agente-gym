@@ -46,13 +46,15 @@ async function aplicarCambioTurnos({ asignar, quitar }, { agregarIds = [], quita
 // ¿Cuántos turnos le quedarían? Se calcula ANTES de tocar nada.
 // Devuelve 'limite' (ya tiene 3 y no cambia ninguno), 'autorizacion' (quedaría
 // con más de 2) o 'ok'.
-function evaluarCantidadTurnos({ actuales, quitar = 0, agregar = 0 }) {
+// maxSinAutorizacion: 2 el resto del año; 3 en la temporada de enero, donde el
+// plan de 3 días se ofrece a todas (ver contexto.planesOfrecidos).
+function evaluarCantidadTurnos({ actuales, quitar = 0, agregar = 0, maxSinAutorizacion = 2 }) {
   if (agregar <= 0) return 'ok';
   if (actuales - quitar >= 3) return 'limite';
   const despues = actuales - quitar + agregar;
-  // Pasar de 2 a 3 (o más) necesita el ok de Cosaco. Un cambio que no suma
-  // turnos (ej: quien ya tiene 3 autorizados cambia uno) no lo necesita.
-  if (despues > 2 && despues > actuales) return 'autorizacion';
+  // Pasar el máximo (2 → 3 el resto del año) necesita el ok de Cosaco. Un cambio
+  // que no suma turnos (ej: quien ya tiene 3 autorizados cambia uno) no lo necesita.
+  if (despues > maxSinAutorizacion && despues > actuales) return 'autorizacion';
   return 'ok';
 }
 

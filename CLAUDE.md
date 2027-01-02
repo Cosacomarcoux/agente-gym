@@ -118,6 +118,17 @@ dueño). Es hoy el **operador principal** del gimnasio.
   `PLANTILLAS_BOTONES.md` (si cambiás un texto en botones.js, regenerá ese archivo y
   hay que volver a aprobar la plantilla en Meta).
 
+## Precios, turnos y planes: salen del sistema (desde enero 2027)
+
+- Nada de precios ni horarios escritos a mano en los prompts. `datosGimnasio()` lee
+  `GET /config/precios` y `GET /turnos` (caché 10 min) y `contexto.js` arma el texto
+  "DATOS DEL GIMNASIO" que va al SYSTEM_PROMPT y a `generarBorrador` (tests en
+  `test/contexto.test.js`). Si Roberto cambia un precio en Configuración, el bot lo toma solo.
+- Planes que se ofrecen (reglas de Cosaco): con turnos de cancha activos (temporada de
+  enero) 2 o 3 días por semana, al menos 1 de cancha, y el 3er día no pide autorización;
+  el resto del año 1 o 2 veces, el 3ro con autorización (`evaluarCantidadTurnos`,
+  `maxSinAutorizacion`).
+
 ## Panel de conversaciones (`/panel`)
 
 Bandeja tipo WhatsApp servida como template string dentro de `index.js`.
